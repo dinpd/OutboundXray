@@ -26,7 +26,9 @@
   const PASSWORD_FIELDS = 'input[type="password" i]';
   const AUTOCOMPLETE_KINDS = [
     ['password', /(^|\s)(current|new)-password(\s|$)/i],
-    ['card', /(^|\s)cc-/i],
+    // Only the number and security code: a name or expiry field alone (often next to a
+    // payment provider's card frame) is not what a thief wants.
+    ['card', /(^|\s)cc-(number|csc)(\s|$)/i],
     ['otp', /(^|\s)one-time-code(\s|$)/i],
   ];
 
