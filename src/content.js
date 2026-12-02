@@ -6,7 +6,8 @@
 //   or background watch, if you turned it on.
 // - Never reads the value of password, one-time-code or payment-card fields.
 //   It only notes which KINDS of those fields this frame has (never what is in
-//   them), so the panel can warn when other companies' scripts share the frame.
+//   them), and the hosts its scripts come from, so the panel can warn when
+//   other companies' scripts share the frame.
 // - On the top page it notes when a known cookie banner is shown and when it
 //   goes away (never which choice you made), and whether the browser sends
 //   Global Privacy Control.
@@ -181,9 +182,25 @@
     return [...targets].slice(0, 5);
   }
 
+  // Hosts of this frame's scripts. chrome.webRequest sees most of them, but not
+  // those Chrome serves from its in-memory cache, which is what happens on the
+  // next page of the same site (often the login page).
+  function scriptHosts() {
+    const hosts = new Set();
+    for (const el of document.querySelectorAll('script[src]')) {
+      try {
+        const u = new URL(el.src);
+        if (/^https?:$/.test(u.protocol)) hosts.add(u.hostname);
+      } catch { /* not a URL */ }
+    }
+    return [...hosts].slice(0, 200);
+  }
+
   function report() {
     checkBanner();
     const out = { fields: sensitiveKinds() };
+    const scripts = scriptHosts();
+    if (scripts.length) out.scripts = scripts;
     const insecure = httpTargets();
     if (insecure.length) out.httpTargets = insecure;
     if (navigator.globalPrivacyControl === true) out.gpc = true;

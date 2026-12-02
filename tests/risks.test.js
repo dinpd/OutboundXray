@@ -301,3 +301,15 @@ test('a password field on an http: page, or posting to one, would be sent unencr
   noteRequest(form, { type: 'main_frame', frameId: 0, url: 'http://auth.shop.com/login', requestBody: formBody({ password: 'hunter22' }) });
   assert.deepEqual(computeRisks({ pageUrl: 'http://auth.shop.com/login', frames: form }).map((r) => r.id), ['password-sent']);
 });
+
+test('scripts the content script reports are added to those webRequest saw', () => {
+  const frames = {};
+  noteScript(frames, 0, 'www.shop.com');
+  // A memory-cached script never reaches webRequest; the page's <script src> tags still show it.
+  assert.equal(noteFrame(frames, 0, PAGE, { fields: ['password'], scripts: ['connect.facebook.net', 'www.shop.com'] }), true);
+  assert.deepEqual(frames[0].scripts, ['www.shop.com', 'connect.facebook.net']);
+  assert.equal(noteFrame(frames, 0, PAGE, { fields: ['password'], scripts: ['connect.facebook.net'] }), false);
+  assert.deepEqual(computeRisks({ pageUrl: PAGE, frames }).map((r) => r.id), ['scripts-on-password']);
+  // A frame with nothing sensitive isn't created just for its scripts.
+  assert.equal(noteFrame(frames, 9, 'https://ads.example.net/', { fields: [], scripts: ['a.example.net'] }), false);
+});

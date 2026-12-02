@@ -85,7 +85,8 @@ const httpHost = (url) => (/^http:/i.test(url || '') && !isLoopback(hostOf(url))
 // What a frame's content script reports about it, replacing what it said
 // before: { fields: sensitive kinds, gpc: navigator.globalPrivacyControl,
 // banner: { shownAt, answeredAt }, httpTargets: http: addresses its password
-// fields would be sent to }. Returns true if that changed anything.
+// fields would be sent to, scripts: hosts of its <script src> tags, added to
+// what chrome.webRequest saw }. Returns true if that changed anything.
 export function noteFrame(frames, frameId, url, report = {}) {
   const sensitive = SENSITIVE_KINDS.filter((k) => (report.fields || []).includes(k));
   const banner = Number(frameId) === 0 ? cleanBanner(report.banner) : null;
@@ -100,6 +101,7 @@ export function noteFrame(frames, frameId, url, report = {}) {
   if (banner) frame.banner = banner; else delete frame.banner;
   if (httpTargets.length) frame.httpTargets = httpTargets; else delete frame.httpTargets;
   if (gpc) frame.gpc = true; // also set from request headers, so never cleared here
+  for (const host of report.scripts || []) noteScript(frames, frameId, String(host).toLowerCase());
   if (isEmpty(frame)) delete frames[frameId];
   return JSON.stringify(frames[frameId]) !== before;
 }
