@@ -278,7 +278,7 @@ test('a password in an http: address was sent both ways', () => {
   noteRequest(frames, { type: 'main_frame', frameId: 0, url: 'http://www.shop.com/login?password=hunter22' });
   const [risk] = computeRisks({ pageUrl: 'http://www.shop.com/login?password=hunter22', frames });
   assert.equal(risk.title, 'A password was sent unencrypted and in a web address');
-  assert.equal(risk.items.length, 2);
+  assert.deepEqual(risk.items, [{ name: 'www.shop.com', note: 'in the web address · unencrypted (http:)' }]);
 });
 
 test('a password field on an http: page, or posting to one, would be sent unencrypted', () => {

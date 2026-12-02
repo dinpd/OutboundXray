@@ -346,10 +346,12 @@ function ignoredGpc({ frames, entries }) {
 
 // A password that left in a web address, or unencrypted (issue #21).
 function passwordSent({ frames }) {
-  const leaks = new Map(); // how:host -> { how, host }
-  for (const frame of Object.values(frames)) for (const l of frame.leaks || []) leaks.set(`${l.how}:${l.host}`, l);
-  if (!leaks.size) return [];
-  const hows = new Set([...leaks.values()].map((l) => l.how));
+  const byHost = new Map(); // host -> Set(how)
+  for (const frame of Object.values(frames)) {
+    for (const l of frame.leaks || []) byHost.set(l.host, (byHost.get(l.host) || new Set()).add(l.how));
+  }
+  if (!byHost.size) return [];
+  const hows = new Set([...byHost.values()].flatMap((h) => [...h]));
   const title = hows.size === 2 ? 'unencrypted and in a web address' : (hows.has('http') ? 'unencrypted' : 'in a web address');
   return [{
     id: 'password-sent',
@@ -360,7 +362,10 @@ function passwordSent({ frames }) {
       hows.has('url') && 'Web addresses are kept in your browser history and in server logs, and can be passed on to other sites.',
       'If it is one you use, change it, and anywhere else you use it.',
     ].filter(Boolean).join(' '),
-    items: [...leaks.values()].map((l) => ({ name: l.host, note: l.how === 'http' ? 'unencrypted (http:)' : 'in the web address' })),
+    items: [...byHost].map(([host, how]) => ({
+      name: host,
+      note: [how.has('url') && 'in the web address', how.has('http') && 'unencrypted (http:)'].filter(Boolean).join(' · '),
+    })),
   }];
 }
 
