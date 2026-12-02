@@ -7,6 +7,9 @@
 // - Never reads the value of password, one-time-code or payment-card fields.
 //   It only notes which KINDS of those fields this frame has (never what is in
 //   them), so the panel can warn when other companies' scripts share the frame.
+// - On the top page it notes when a known cookie banner is shown and when it
+//   goes away (never which choice you made), and whether the browser sends
+//   Global Privacy Control.
 // - Values go only to OutboundXray's own service worker, in memory, and are dropped
 //   when watching stops. Nothing is written to disk or sent anywhere else.
 (() => {
@@ -32,10 +35,40 @@
     ['otp', /(^|\s)one-time-code(\s|$)/i],
   ];
 
+  // Cookie banners of common consent tools. Each selector names the banner itself,
+  // which is hidden or removed once you answer it.
+  const BANNERS = [
+    '#onetrust-banner-sdk',                   // OneTrust
+    '#CybotCookiebotDialog',                  // Cookiebot
+    '#didomi-notice', '#didomi-popup',        // Didomi
+    '#qc-cmp2-ui',                            // Quantcast Choice
+    '#truste-consent-track', '.truste_box_overlay', // TrustArc
+    'div[id^="sp_message_container_"]',       // Sourcepoint
+    '#usercentrics-cmp-ui',                   // Usercentrics
+    '.osano-cm-dialog', '.cc-window',         // Osano, cookieconsent
+    '.cky-consent-container',                 // CookieYes
+    '#cookie-law-info-bar',                   // CookieYes (older)
+    '.cmplz-cookiebanner',                    // Complianz
+    '#iubenda-cs-banner',                     // iubenda
+    '#cookie-notice',                         // Cookie Notice
+    '#BorlabsCookieBox',                      // Borlabs
+    '#cmpbox',                                // consentmanager
+    '.fc-consent-root',                       // Google Funding Choices
+    '#hs-eu-cookie-confirmation',             // HubSpot
+  ].join(',');
+  const IS_TOP = window === window.top;
+  const BANNER_POLL_MS = 500;
+  const BANNER_WAIT_MS = 30_000; // keep looking this long; later banners are still caught on page changes
+
   let watched = false;
-  let lastKinds = '';   // what the service worker was last told, so it hears only changes
+  let watchedAt = 0;
+  let lastReport = '';  // what the service worker was last told, so it hears only changes
   let checkTimer = null;
+  let pollTimer = null;
   let observer = null;
+  // Times of the cookie banner on this page: first shown, last seen showing,
+  // last clicked inside, and when it went away (answered).
+  const banner = { shownAt: 0, seenAt: 0, clickedAt: 0, answeredAt: 0 };
   const timers = new WeakMap();
 
   function send(msg) {
@@ -83,6 +116,7 @@
   function onClick(event) {
     if (!watched) return;
     const el = event.composedPath?.()[0] || event.target;
+    if (banner.shownAt && !banner.answeredAt && el instanceof Element && el.closest(BANNERS)) banner.clickedAt = Date.now();
     if (el instanceof Element && el.closest('button, [role="button"], input[type="submit"], input[type="button"], a')) {
       send({ kind: 'interaction' });
     }
@@ -113,32 +147,79 @@
     return [...kinds].sort();
   }
 
-  function checkSensitive() {
+  function bannerShowing() {
+    for (const el of document.querySelectorAll(BANNERS)) {
+      const box = el.getBoundingClientRect();
+      if (box.width * box.height > 0 && el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return true;
+    }
+    return false;
+  }
+
+  // Once it goes away, the answer is dated to your last click inside it (its
+  // fade-out can take a while) or, for banners whose buttons sit in their own
+  // frame, the last time it was seen showing. Either way, requests sent after
+  // you answered are never blamed on a slow check.
+  function checkBanner() {
+    if (!IS_TOP || banner.answeredAt) return;
+    const now = Date.now();
+    if (bannerShowing()) {
+      banner.shownAt ||= now;
+      banner.seenAt = now;
+    } else if (banner.shownAt) {
+      banner.answeredAt = banner.clickedAt || banner.seenAt;
+    }
+  }
+
+  function report() {
+    checkBanner();
+    const out = { fields: sensitiveKinds() };
+    if (navigator.globalPrivacyControl === true) out.gpc = true;
+    if (banner.shownAt) out.banner = { shownAt: banner.shownAt, answeredAt: banner.answeredAt || null };
+    return out;
+  }
+
+  function checkPage() {
     checkTimer = null;
     if (!watched) return;
-    const kinds = sensitiveKinds();
-    const key = kinds.join();
-    if (key === lastKinds) return;
-    lastKinds = key;
-    send({ kind: 'sensitive', fields: kinds });
+    const now = report();
+    const key = JSON.stringify(now);
+    if (key === lastReport) return;
+    lastReport = key;
+    send({ kind: 'frame', report: now });
   }
 
   // Login and checkout forms are often added after the page loads, so look
   // again when the page changes, at most every CHECK_DELAY_MS.
   function scheduleCheck() {
-    if (watched && !checkTimer) checkTimer = setTimeout(checkSensitive, CHECK_DELAY_MS);
+    if (watched && !checkTimer) checkTimer = setTimeout(checkPage, CHECK_DELAY_MS);
+  }
+
+  // Banners often appear or go away by a style change, which the observer
+  // doesn't see, so the top page also looks every BANNER_POLL_MS while one is
+  // showing, and for the first BANNER_WAIT_MS.
+  function pollBanner() {
+    const looking = !banner.answeredAt && (banner.shownAt || Date.now() - watchedAt < BANNER_WAIT_MS);
+    if (watched && IS_TOP && looking) checkPage(); else stopPolling();
+  }
+
+  function stopPolling() {
+    clearInterval(pollTimer);
+    pollTimer = null;
   }
 
   // Turning watching on re-sends the current answer: the worker may have lost it.
   function setWatched(on) {
     watched = on;
-    lastKinds = '';
+    lastReport = '';
     clearTimeout(checkTimer);
     checkTimer = null;
+    stopPolling();
     if (on) {
+      watchedAt = Date.now();
       observer ||= new MutationObserver(scheduleCheck);
       observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['type', 'autocomplete'] });
-      checkSensitive();
+      checkPage();
+      if (IS_TOP) pollTimer = setInterval(pollBanner, BANNER_POLL_MS);
     } else {
       observer?.disconnect();
     }

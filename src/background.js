@@ -19,7 +19,7 @@ import {
 } from './lib/analyze.js';
 import { clipUrl } from './lib/passive.js';
 import { siteOf } from './lib/ownership.js';
-import { noteRequest, noteSensitive } from './lib/risks.js';
+import { noteRequest, noteFrame, noteGpc, sendsGpc } from './lib/risks.js';
 
 const DEBUG = false; // flip to true and filter the worker console by [OutboundXray]
 const log = (...args) => { if (DEBUG) console.log('[OutboundXray]', ...args); };
@@ -55,7 +55,7 @@ function newTabState(tabId, pageUrl = '') {
     sessions: new Map(),     // child CDP sessions (iframes, workers)
     typed: [],
     interactions: [],
-    frames: {},              // per frame: sensitive field kinds and script hosts (see lib/risks.js)
+    frames: {},              // per frame: sensitive fields, scripts, cookie banner, GPC (see lib/risks.js)
     seq: 0,
     dropped: 0,
     notice: null,
@@ -398,12 +398,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true; // answered asynchronously
   } else if (msg?.kind === 'typed') {
     if (st?.watching) onTyped(tabId, msg); else auto.onTyped(tabId, msg);
-  } else if (msg?.kind === 'sensitive') {
-    // Which kinds of password / card fields this frame has (never their contents).
+  } else if (msg?.kind === 'frame') {
+    // What the content script noticed about its frame: kinds of password / card
+    // fields (never their contents), a cookie banner, Global Privacy Control.
     if (st?.watching) {
-      if (noteSensitive(st.frames, sender.frameId, sender.url, msg.fields)) markDirty(st);
+      if (noteFrame(st.frames, sender.frameId, sender.url, msg.report)) markDirty(st);
     } else {
-      auto.onSensitive(tabId, sender.frameId, sender.url, msg.fields);
+      auto.onFrame(tabId, sender.frameId, sender.url, msg.report);
     }
   } else if (msg?.kind === 'interaction') {
     if (st?.watching) {
@@ -607,10 +608,7 @@ chrome.webRequest.onBeforeRequest.addListener((details) => {
   // webRequest frame ids are the same numbers the content script's messages carry, which
   // debugger frame ids (strings) are not, so both modes use this for the risk check.
   const scan = details.tabId >= 0 && /^https?:/i.test(details.url) ? tabs.get(details.tabId) : null;
-  if (scan?.watching) {
-    if (details.type === 'main_frame') { scan.frames = {}; markDirty(scan); }
-    else if (noteRequest(scan.frames, details)) markDirty(scan);
-  }
+  if (scan?.watching && noteRequest(scan.frames, details)) markDirty(scan);
   auto.ready.then(() => {
     // A finished scan's results stay on screen until the tab moves to a new page.
     if (details.type === 'main_frame' && details.tabId >= 0 && auto.isEnabled() && tabs.get(details.tabId) && !tabs.get(details.tabId).watching) {
@@ -619,6 +617,18 @@ chrome.webRequest.onBeforeRequest.addListener((details) => {
     return auto.onBeforeRequest(details);
   }).catch((e) => log('[OX-AUTO] request error', e.message));
 }, { urls: ['<all_urls>'] }, ['requestBody']);
+
+// Global Privacy Control is a request header (Sec-GPC: 1), so it is read from
+// the page's own request. Only that one header is looked at.
+chrome.webRequest.onSendHeaders.addListener((details) => {
+  if (details.tabId < 0 || !sendsGpc(details.requestHeaders)) return;
+  const scan = tabs.get(details.tabId);
+  if (scan?.watching) {
+    if (noteGpc(scan.frames)) markDirty(scan);
+  } else {
+    auto.onGpc(details.tabId, details.url).catch((e) => log('[OX-AUTO] gpc error', e.message));
+  }
+}, { urls: ['<all_urls>'], types: ['main_frame'] }, ['requestHeaders', 'extraHeaders']);
 
 // Backstop for page changes that send no main_frame request (back/forward cache,
 // address-bar preloading).

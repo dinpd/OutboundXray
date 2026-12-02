@@ -10,7 +10,7 @@
 import { passiveEntry, formDataText, carriesPersonalInfo, isNewSite, MAX_PASSIVE_ENTRIES } from './lib/passive.js';
 import { concatBytes, decodeBytes, matchTyped, mergeTypedFindings, newTypedValue, MAX_TYPED, MAX_INTERACTIONS } from './lib/analyze.js';
 import { summarize } from './lib/summary.js';
-import { noteRequest, noteSensitive } from './lib/risks.js';
+import { noteRequest, noteFrame, noteGpc } from './lib/risks.js';
 
 const SETTING = 'autoWatch'; // on unless the user has turned it off
 const SAVE_DELAY_MS = 2000;
@@ -25,6 +25,9 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
   let enabled = false;
   const tabs = new Map();      // tabId -> { pageUrl, entries, haystacks, typed, interactions, frames, seq, notified }
   const saveTimers = new Map();
+  // tabId -> address of the last page whose request carried Global Privacy
+  // Control. The header can arrive before or after startPage() for that page.
+  const gpcPages = new Map();
 
   const ready = chrome.storage.local.get(SETTING)
     .then((s) => { enabled = s[SETTING] !== false; })
@@ -60,6 +63,7 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
 
   function forget(tabId) {
     tabs.delete(tabId);
+    gpcPages.delete(tabId);
     clearTimeout(saveTimers.get(tabId));
     saveTimers.delete(tabId);
     chrome.storage.session.remove(storageKey(tabId)).catch(() => {});
@@ -94,6 +98,7 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
     const prev = tabs.get(tabId) || await getTab(tabId);
     const t = newTab(url, fromStart);
     t.typed = prev.typed;
+    if (gpcPages.get(tabId) === url) noteGpc(t.frames);
     tabs.set(tabId, t);
     chrome.notifications.clear(notificationId(tabId)).catch(() => {});
     changed(tabId);
@@ -178,13 +183,22 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
     changed(tabId);
   }
 
-  // The content script says which kinds of sensitive fields (never their
-  // contents) a frame has.
-  async function onSensitive(tabId, frameId, url, kinds) {
+  // What the content script noticed about a frame: kinds of sensitive fields
+  // (never their contents), a cookie banner, Global Privacy Control.
+  async function onFrame(tabId, frameId, url, report) {
     await ready;
     if (!enabled) return;
     const t = await getTab(tabId);
-    if (noteSensitive(t.frames, frameId, url, kinds)) changed(tabId);
+    if (noteFrame(t.frames, frameId, url, report)) changed(tabId);
+  }
+
+  // The request for `url` (a page) carried Sec-GPC: 1.
+  async function onGpc(tabId, url) {
+    await ready;
+    if (!enabled || isScanning(tabId)) return;
+    gpcPages.set(tabId, url);
+    const t = await getTab(tabId);
+    if (t.pageUrl === url && noteGpc(t.frames)) changed(tabId);
   }
 
   async function onInteraction(tabId) {
@@ -244,7 +258,8 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
     onTabUrl,
     onTyped,
     onInteraction,
-    onSensitive,
+    onFrame,
+    onGpc,
     stateFor,
     forget,
     handOver,

@@ -233,14 +233,14 @@ function renderReceived(item) {
 }
 
 // "Risks on this page": things worth knowing that aren't about what was sent.
-// Each risk is { level, title, detail, items: [{ name, categoryLabel }] }.
+// Each risk is { level, title, detail, items: [{ name, note }] }.
 function renderRisks(risks) {
   if (!risks?.length) return '';
   return '<h3>Risks on this page</h3>' + risks.map((r) => `
     <div class="card risk risk-${esc(r.level)}">
       <strong>${esc(r.title)}</strong>
       <p>${esc(r.detail)}</p>
-      <ul class="received">${r.items.map((i) => `<li>${esc(i.name)}<small class="evidence">${esc(i.categoryLabel)}</small></li>`).join('')}</ul>
+      <ul class="received">${r.items.map((i) => `<li>${esc(i.name)}${i.note ? `<small class="evidence">${esc(i.note)}</small>` : ''}</li>`).join('')}</ul>
     </div>`).join('');
 }
 

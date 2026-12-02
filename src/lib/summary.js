@@ -294,7 +294,7 @@ export function summarize(state) {
     verdict,
     alerts,
     // Not part of the grade: things worth knowing that aren't about what was sent.
-    risks: computeRisks({ pageUrl: state?.pageUrl, frames: state?.frames, ownDomains: state?.ownDomains }),
+    risks: computeRisks({ pageUrl: state?.pageUrl, frames: state?.frames, entries, ownDomains: state?.ownDomains }),
     overview: overviewOf(list, siteName),
     groups: list,
     totals: {

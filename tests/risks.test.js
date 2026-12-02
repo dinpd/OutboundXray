@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeRisks, noteScript, noteSensitive, noteRequest } from '../src/lib/risks.js';
+import { computeRisks, noteScript, noteFrame, noteGpc, noteRequest, sendsGpc } from '../src/lib/risks.js';
 import { summarize } from '../src/lib/summary.js';
 
 const PAGE = 'https://www.shop.com/login';
@@ -9,7 +9,7 @@ const PAGE = 'https://www.shop.com/login';
 function build(spec) {
   const frames = {};
   for (const [id, [url, kinds, hosts]] of Object.entries(spec)) {
-    noteSensitive(frames, id, url, kinds);
+    noteFrame(frames, Number(id), url, { fields: kinds });
     for (const h of hosts) noteScript(frames, id, h);
   }
   return frames;
@@ -29,7 +29,7 @@ test('password page with other companies’ scripts lists each company once', ()
   assert.equal(risk.items.filter((i) => i.name === 'Google').length, 1);
   assert.match(risk.title, /^3 other companies’ scripts run on this login page$/);
   assert.match(risk.detail, /password field/);
-  assert.ok(risk.items.every((i) => i.categoryLabel));
+  assert.ok(risk.items.every((i) => i.note));
 });
 
 test('an unknown company shows its registrable domain', () => {
@@ -92,11 +92,11 @@ test('scripts in a different frame than the field do not count', () => {
   assert.deepEqual(computeRisks({ pageUrl: PAGE, frames }), []);
 });
 
-test('password and card on the same page give one risk each', () => {
+test('password and card on the same page give one risk each, the card first', () => {
   const frames = build({
     0: [PAGE, ['card', 'password'], ['static.hotjar.com']],
   });
-  assert.deepEqual(computeRisks({ pageUrl: PAGE, frames }).map((r) => r.id), ['scripts-on-password', 'scripts-on-card']);
+  assert.deepEqual(computeRisks({ pageUrl: PAGE, frames }).map((r) => r.id), ['scripts-on-card', 'scripts-on-password']);
 });
 
 test('about:blank frames run as the page that made them', () => {
@@ -105,14 +105,14 @@ test('about:blank frames run as the page that made them', () => {
   assert.deepEqual(risk.items.map((i) => i.name), ['Hotjar']);
 });
 
-test('noteSensitive reports changes only, and forgets a field that went away', () => {
+test('noteFrame reports changes only, and forgets a field that went away', () => {
   const frames = {};
-  assert.equal(noteSensitive(frames, 0, PAGE, []), false);
-  assert.equal(noteSensitive(frames, 0, PAGE, ['password']), true);
-  assert.equal(noteSensitive(frames, 0, PAGE, ['password']), false);
-  assert.equal(noteSensitive(frames, 0, PAGE, []), true);
+  assert.equal(noteFrame(frames, 0, PAGE, { fields: [] }), false);
+  assert.equal(noteFrame(frames, 0, PAGE, { fields: ['password'] }), true);
+  assert.equal(noteFrame(frames, 0, PAGE, { fields: ['password'] }), false);
+  assert.equal(noteFrame(frames, 0, PAGE, { fields: [] }), true);
   assert.deepEqual(frames, {});
-  assert.equal(noteSensitive(frames, 0, PAGE, ['bogus']), false);
+  assert.equal(noteFrame(frames, 0, PAGE, { fields: ['bogus'] }), false);
 });
 
 test('noteRequest records scripts per frame and resets a frame that navigates', () => {
@@ -123,6 +123,8 @@ test('noteRequest records scripts per frame and resets a frame that navigates', 
   noteRequest(frames, { type: 'script', frameId: 5, url: 'https://b.example.com/x.js' });
   assert.equal(noteRequest(frames, { type: 'sub_frame', frameId: 5, url: 'https://b.example.com/' }), true);
   assert.deepEqual(Object.keys(frames), ['0']);
+  assert.equal(noteRequest(frames, { type: 'main_frame', frameId: 0, url: 'https://c.example.com/' }), true);
+  assert.deepEqual(frames, {});
 });
 
 test('summarize carries the risks and leaves the grade alone', () => {
@@ -134,4 +136,91 @@ test('summarize carries the risks and leaves the grade alone', () => {
   assert.equal(without.risks.length, 0);
   assert.equal(withRisk.grade, without.grade);
   assert.deepEqual(withRisk.verdict, without.verdict);
+});
+
+// ---------------------------------------------------------- cookie banner & GPC (issue #20)
+
+const T0 = 1_700_000_000_000;
+const sent = (host, owner, category, ts, extra = {}) => ({ party: 'third', host, site: host, owner, category, ts, ...extra });
+const ENTRIES = [
+  sent('www.google-analytics.com', 'Google', 'analytics', T0 + 100),
+  sent('connect.facebook.net', 'Meta (Facebook, Instagram)', 'ads', T0 + 200),
+  sent('cdn.cookielaw.org', 'OneTrust', 'consent', T0 + 50),
+  sent('fonts.gstatic.com', 'Google', 'cdn', T0 + 60),
+  sent('static.hotjar.com', 'Hotjar', 'replay', T0 + 5000),
+  { party: 'first', host: 'www.shop.com', site: 'shop.com', owner: 'shop.com', category: 'site', ts: T0 },
+];
+const withBanner = (banner) => { const frames = {}; noteFrame(frames, 0, PAGE, { fields: [], banner }); return frames; };
+const ids = (risks) => risks.map((r) => r.id);
+
+test('trackers sent while the banner waits are listed, consent tools and files are not', () => {
+  const frames = withBanner({ shownAt: T0 + 1000, answeredAt: null });
+  const [risk] = computeRisks({ pageUrl: PAGE, frames, entries: ENTRIES });
+  assert.equal(risk.id, 'before-consent');
+  assert.match(risk.title, /^3 other companies got data while the cookie banner waits for your answer$/);
+  assert.deepEqual(risk.items.map((i) => i.name), ['Hotjar', 'Meta (Facebook, Instagram)', 'Google']);
+});
+
+test('requests after the banner was answered do not count', () => {
+  const frames = withBanner({ shownAt: T0 + 1000, answeredAt: T0 + 3000 });
+  const [risk] = computeRisks({ pageUrl: PAGE, frames, entries: ENTRIES });
+  assert.match(risk.title, /^2 other companies got data before you answered the cookie banner$/);
+  assert.deepEqual(risk.items.map((i) => i.name), ['Meta (Facebook, Instagram)', 'Google']);
+  // Nothing before the answer: no risk.
+  const late = computeRisks({ pageUrl: PAGE, frames: withBanner({ shownAt: T0, answeredAt: T0 + 10 }), entries: ENTRIES });
+  assert.deepEqual(late, []);
+});
+
+test('no banner, no consent risk; blocked requests never left', () => {
+  assert.deepEqual(computeRisks({ pageUrl: PAGE, frames: {}, entries: ENTRIES }), []);
+  const blocked = [sent('connect.facebook.net', 'Meta', 'ads', T0, { failed: 'blocked (inspector)' })];
+  assert.deepEqual(computeRisks({ pageUrl: PAGE, frames: withBanner({ shownAt: T0 }), entries: blocked }), []);
+});
+
+test('a banner reported by a sub-frame is ignored', () => {
+  const frames = {};
+  assert.equal(noteFrame(frames, 3, 'https://x.com/', { fields: [], banner: { shownAt: T0 } }), false);
+  assert.deepEqual(frames, {});
+});
+
+test('GPC: advertising, marketing and social companies are listed, analytics is not', () => {
+  const frames = {};
+  assert.equal(noteGpc(frames), true);
+  assert.equal(noteGpc(frames), false);
+  const [risk] = computeRisks({ pageUrl: PAGE, frames, entries: ENTRIES });
+  assert.equal(risk.id, 'despite-gpc');
+  assert.match(risk.title, /^1 other company got data despite your Global Privacy Control signal$/);
+  assert.deepEqual(risk.items.map((i) => i.name), ['Meta (Facebook, Instagram)']);
+});
+
+test('GPC from the page (navigator) is kept when a later report leaves it out', () => {
+  const frames = {};
+  noteFrame(frames, 0, PAGE, { fields: [], gpc: true });
+  noteFrame(frames, 0, PAGE, { fields: [] });
+  assert.deepEqual(ids(computeRisks({ pageUrl: PAGE, frames, entries: ENTRIES })), ['despite-gpc']);
+});
+
+test('without GPC there is no GPC risk', () => {
+  assert.deepEqual(ids(computeRisks({ pageUrl: PAGE, frames: {}, entries: ENTRIES })), []);
+});
+
+test('sendsGpc reads the Sec-GPC header', () => {
+  assert.equal(sendsGpc([{ name: 'Sec-GPC', value: '1' }]), true);
+  assert.equal(sendsGpc([{ name: 'sec-gpc', value: ' 1 ' }]), true);
+  assert.equal(sendsGpc([{ name: 'Sec-GPC', value: '0' }]), false);
+  assert.equal(sendsGpc(undefined), false);
+});
+
+test('summarize applies own-domain marks before the consent and GPC checks', () => {
+  const frames = withBanner({ shownAt: T0 });
+  noteGpc(frames);
+  const entries = [{ party: 'third', host: 'px.zg-api.com', site: 'zg-api.com', owner: 'zg-api.com', company: 'zg-api.com', category: 'unknown', ts: T0, findings: [] }];
+  const base = { pageUrl: 'https://www.zillow.com/', fromStart: true, entries, frames };
+  // An unknown domain isn't tracking either way, so it never counts...
+  assert.deepEqual(summarize(base).risks, []);
+  // ...and a known ad company does, unless it moved to the site.
+  const ad = { ...entries[0], host: 'connect.facebook.net', site: 'facebook.net', owner: 'Meta (Facebook, Instagram)', category: 'ads' };
+  assert.deepEqual(ids(summarize({ ...base, entries: [ad] }).risks), ['before-consent', 'despite-gpc']);
+  const grade = summarize({ ...base, entries: [ad], frames: {} }).grade;
+  assert.equal(summarize({ ...base, entries: [ad] }).grade, grade);
 });
