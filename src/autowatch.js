@@ -128,18 +128,14 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
     const { tabId, url } = details;
     if (!/^https?:/i.test(url)) return;
 
-    if (details.type === 'main_frame') {
-      await startPage(tabId, url, true);
-      return;
-    }
+    if (details.type === 'main_frame') await startPage(tabId, url, true);
 
-    // Scripts and frames are noted per frame for the "Risks on this page" check.
-    // Entries can't serve for this: they leave out the site's own requests and
-    // don't know which frame a request came from.
-    if (details.type === 'script' || details.type === 'sub_frame') {
-      const t = await getTab(tabId);
-      if (noteRequest(t.frames, details)) changed(tabId);
-    }
+    // Every request is fed to the "Risks on this page" frame state (scripts,
+    // frames, passwords in addresses). Entries can't serve for this: they
+    // leave out the site's own requests and don't know which frame sent them.
+    const page = await getTab(tabId);
+    if (noteRequest(page.frames, details)) changed(tabId);
+    if (details.type === 'main_frame') return;
 
     let bodyText = '';
     let size = 0;

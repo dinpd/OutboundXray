@@ -10,17 +10,21 @@
 //     scripts: [host],                       hosts the frame loaded scripts from
 //     gpc?: true,                            the browser sent Global Privacy Control
 //     banner?: { shownAt, answeredAt },      a cookie banner (top frame only)
+//     httpTargets?: [host],                  http: hosts its password fields would post to
+//     leaks?: [{ how: 'url'|'http', host, field }], requests that carried a password
 //   } }
 // frameId is the number Chrome gives a frame in chrome.webRequest and in
 // chrome.runtime message senders (0 is the page itself). Only the KINDS of
-// fields and the hosts of scripts are kept, never what was typed.
+// fields, hosts and field names are kept, never what was typed.
 
 import { classify, CATEGORIES } from './trackers.js';
 import { hostOf, registrableDomain } from './domains.js';
 import { ownReason } from './ownership.js';
+import { extractFields, leafName } from './analyze.js';
 
 const MAX_FRAMES = 50;
 const MAX_SCRIPT_HOSTS = 200; // per frame
+const MAX_LEAKS = 20;         // per frame
 export const SENSITIVE_KINDS = ['password', 'card', 'otp'];
 const LEVEL_RANK = { high: 2, medium: 1 };
 
@@ -48,7 +52,7 @@ const SELLS_OR_SHARES = new Set(['ads', 'marketing', 'social']);
 // ------------------------------------------------------------ page state
 
 const frameOf = (frames, frameId) => (frames[frameId] ||= { url: '', sensitive: [], scripts: [] });
-const isEmpty = (f) => !f.sensitive.length && !f.scripts.length && !f.gpc && !f.banner;
+const isEmpty = (f) => !f.sensitive.length && !f.scripts.length && !f.gpc && !f.banner && !f.httpTargets && !f.leaks;
 const roomFor = (frames, frameId) => frameId in frames || Object.keys(frames).length < MAX_FRAMES;
 
 // A frame that is loading a new document starts over: what the old document
@@ -72,20 +76,29 @@ function cleanBanner(banner) {
   return { shownAt, answeredAt: Number(banner.answeredAt) || null };
 }
 
+// localhost and friends never leave the computer, so http: is fine there.
+const isLoopback = (host) =>
+  host === 'localhost' || host.endsWith('.localhost') || /^127\./.test(host) || host === '[::1]';
+// The host of an http: address that leaves the computer, or ''.
+const httpHost = (url) => (/^http:/i.test(url || '') && !isLoopback(hostOf(url)) ? hostOf(url) : '');
+
 // What a frame's content script reports about it, replacing what it said
 // before: { fields: sensitive kinds, gpc: navigator.globalPrivacyControl,
-// banner: { shownAt, answeredAt } }. Returns true if that changed anything.
+// banner: { shownAt, answeredAt }, httpTargets: http: addresses its password
+// fields would be sent to }. Returns true if that changed anything.
 export function noteFrame(frames, frameId, url, report = {}) {
   const sensitive = SENSITIVE_KINDS.filter((k) => (report.fields || []).includes(k));
   const banner = Number(frameId) === 0 ? cleanBanner(report.banner) : null;
   const gpc = report.gpc === true;
-  if (!frames[frameId] && !sensitive.length && !banner && !gpc) return false;
+  const httpTargets = [...new Set((report.httpTargets || []).map(httpHost).filter(Boolean))].slice(0, 5);
+  if (!frames[frameId] && !sensitive.length && !banner && !gpc && !httpTargets.length) return false;
   if (!roomFor(frames, frameId)) return false;
   const frame = frameOf(frames, frameId);
   const before = JSON.stringify(frame);
   frame.url = url || '';
   frame.sensitive = sensitive;
   if (banner) frame.banner = banner; else delete frame.banner;
+  if (httpTargets.length) frame.httpTargets = httpTargets; else delete frame.httpTargets;
   if (gpc) frame.gpc = true; // also set from request headers, so never cleared here
   if (isEmpty(frame)) delete frames[frameId];
   return JSON.stringify(frames[frameId]) !== before;
@@ -111,14 +124,70 @@ export function noteGpc(frames, frameId = 0) {
 export const sendsGpc = (requestHeaders) =>
   (requestHeaders || []).some((h) => h.name.toLowerCase() === 'sec-gpc' && String(h.value).trim() === '1');
 
-// Feeds one chrome.webRequest request to the frame state: the page or a frame
-// navigating starts over, and a script is noted against the frame that loaded
-// it. Returns true if the state changed.
+// Field names that hold a password: password, user_password, newPassword,
+// passwd, pwd, login[pass]... but not bypass, compass or password_reset.
+const PASSWORD_NAME = /^(?:[a-z0-9]+[_.-]?)?(?:password|passwd|passwort|passcode)$|^(?:[a-z0-9]+[_.-])?(?:pass|pwd|pw)$/i;
+const FLAG_VALUE = /^(true|false|null|undefined|on|off|yes|no)$/i;
+const isPasswordField = (name, value) => {
+  const v = String(value ?? '').trim();
+  return PASSWORD_NAME.test(name) && v.length >= 4 && !FLAG_VALUE.test(v);
+};
+const MAYBE_PASSWORD = /pass|pwd|pw/i; // cheap check before parsing anything
+
+// A chrome.webRequest request body's fields: [{ name, value }].
+function bodyFields(body) {
+  if (body?.formData) {
+    return Object.entries(body.formData).flatMap(([k, vs]) => [].concat(vs).map((v) => ({ name: leafName(k), value: v, source: 'body' })));
+  }
+  const raw = (body?.raw || []).filter((p) => p.bytes);
+  if (!raw.length) return [];
+  const text = raw.map((p) => new TextDecoder().decode(p.bytes)).join('');
+  return MAYBE_PASSWORD.test(text) ? extractFields('', text.slice(0, 64 * 1024)) : [];
+}
+
+// A password-named field with a value in a request's address, or in the body
+// of a request to an http: address. Only the field name and host are kept.
+function passwordLeaks(details) {
+  const host = hostOf(details.url);
+  const found = [];
+  if (!host || isLoopback(host)) return found;
+  const http = !!httpHost(details.url);
+  const fields = [
+    ...(MAYBE_PASSWORD.test(details.url) ? extractFields(details.url, '') : []),
+    ...(http ? bodyFields(details.requestBody) : []),
+  ];
+  for (const f of fields) {
+    if (!isPasswordField(f.name, f.value)) continue;
+    if (f.source === 'url') found.push({ how: 'url', host, field: f.name });
+    if (http) found.push({ how: 'http', host, field: f.name }); // an http: address is unencrypted too
+  }
+  return found;
+}
+
+function noteLeaks(frames, frameId, leaks) {
+  if (!leaks.length || !roomFor(frames, frameId)) return false;
+  const frame = frameOf(frames, frameId);
+  const known = (frame.leaks ||= []);
+  let added = false;
+  for (const l of leaks) {
+    if (known.length >= MAX_LEAKS || known.some((k) => k.how === l.how && k.host === l.host && k.field === l.field)) continue;
+    known.push(l);
+    added = true;
+  }
+  return added;
+}
+
+// Feeds one chrome.webRequest request (with its requestBody) to the frame
+// state: the page or a frame navigating starts over, a script is noted against
+// the frame that loaded it, and any request carrying a password is noted.
+// Returns true if the state changed.
 export function noteRequest(frames, details) {
-  if (details.type === 'main_frame') return resetPage(frames);
-  if (details.type === 'sub_frame') return resetFrame(frames, details.frameId);
-  if (details.type === 'script') return noteScript(frames, details.frameId, hostOf(details.url));
-  return false;
+  let changed = false;
+  if (details.type === 'main_frame') changed = resetPage(frames);
+  else if (details.type === 'sub_frame') changed = resetFrame(frames, details.frameId);
+  else if (details.type === 'script') changed = noteScript(frames, details.frameId, hostOf(details.url));
+  // After the reset: a login form sent with GET carries the password in the new page's own address.
+  return noteLeaks(frames, details.frameId ?? 0, passwordLeaks(details)) || changed;
 }
 
 // ------------------------------------------------------------ helpers
@@ -242,7 +311,49 @@ function ignoredGpc({ frames, entries }) {
   }];
 }
 
-const RISKS = [scriptsOnSensitiveFields, trackedBeforeConsent, ignoredGpc];
+// A password that left in a web address, or unencrypted (issue #21).
+function passwordSent({ frames }) {
+  const leaks = new Map(); // how:host -> { how, host }
+  for (const frame of Object.values(frames)) for (const l of frame.leaks || []) leaks.set(`${l.how}:${l.host}`, l);
+  if (!leaks.size) return [];
+  const hows = new Set([...leaks.values()].map((l) => l.how));
+  const title = hows.size === 2 ? 'unencrypted and in a web address' : (hows.has('http') ? 'unencrypted' : 'in a web address');
+  return [{
+    id: 'password-sent',
+    level: 'high',
+    title: `A password was sent ${title}`,
+    detail: [
+      hows.has('http') && 'Anyone on the same network, such as public Wi-Fi, could read it.',
+      hows.has('url') && 'Web addresses are kept in your browser history and in server logs, and can be passed on to other sites.',
+      'If it is one you use, change it, and anywhere else you use it.',
+    ].filter(Boolean).join(' '),
+    items: [...leaks.values()].map((l) => ({ name: l.host, note: l.how === 'http' ? 'unencrypted (http:)' : 'in the web address' })),
+  }];
+}
+
+// A password field on an http: page or frame, or one whose form posts to an
+// http: address: whatever you type there would travel unencrypted. Not shown
+// once a password has actually been sent that way (passwordSent says it).
+function passwordFormInsecure({ frames, pageHost }) {
+  if (Object.values(frames).some((f) => f.leaks?.some((l) => l.how === 'http'))) return [];
+  const hosts = new Set();
+  for (const frame of Object.values(frames)) {
+    if (!frame.sensitive?.includes('password')) continue;
+    const own = httpHost(frame.url);
+    if (own) hosts.add(own);
+    for (const h of frame.httpTargets || []) hosts.add(h);
+  }
+  if (!hosts.size) return [];
+  return [{
+    id: 'password-form-insecure',
+    level: 'high',
+    title: 'A password typed on this page would be sent unencrypted',
+    detail: `This ${hosts.has(pageHost) ? 'page uses' : 'login form sends to'} http: instead of https:, so anyone on the same network, such as public Wi-Fi, could read what you type.`,
+    items: [...hosts].map((h) => ({ name: h, note: 'http:' })),
+  }];
+}
+
+const RISKS = [passwordSent, passwordFormInsecure, scriptsOnSensitiveFields, trackedBeforeConsent, ignoredGpc];
 
 // `state`: { pageUrl, frames, entries (the summary's, own domains applied),
 // ownDomains? (domains the user said are the site's) }.

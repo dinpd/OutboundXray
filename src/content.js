@@ -170,9 +170,22 @@
     }
   }
 
+  // Where this frame's password fields would be sent, if that is an http:
+  // address (the form's action, or the page itself when there is no form).
+  function httpTargets() {
+    const targets = new Set();
+    for (const el of document.querySelectorAll(PASSWORD_FIELDS)) {
+      const target = el.form?.action || location.href;
+      if (/^http:/i.test(target)) targets.add(target);
+    }
+    return [...targets].slice(0, 5);
+  }
+
   function report() {
     checkBanner();
     const out = { fields: sensitiveKinds() };
+    const insecure = httpTargets();
+    if (insecure.length) out.httpTargets = insecure;
     if (navigator.globalPrivacyControl === true) out.gpc = true;
     if (banner.shownAt) out.banner = { shownAt: banner.shownAt, answeredAt: banner.answeredAt || null };
     return out;

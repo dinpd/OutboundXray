@@ -224,3 +224,80 @@ test('summarize applies own-domain marks before the consent and GPC checks', () 
   const grade = summarize({ ...base, entries: [ad], frames: {} }).grade;
   assert.equal(summarize({ ...base, entries: [ad] }).grade, grade);
 });
+
+// ---------------------------------------------------------- passwords sent unsafely (issue #21)
+
+const formBody = (fields) => ({ formData: Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, [v]])) });
+const rawBody = (text) => ({ raw: [{ bytes: new TextEncoder().encode(text).buffer }] });
+
+test('a login form sent with GET: the password in the new page’s address survives the page reset', () => {
+  const frames = {};
+  noteFrame(frames, 0, PAGE, { fields: ['password'] });
+  assert.equal(noteRequest(frames, { type: 'main_frame', frameId: 0, url: 'https://www.shop.com/login?user=a&password=hunter22' }), true);
+  const [risk, ...rest] = computeRisks({ pageUrl: 'https://www.shop.com/login?user=a&password=hunter22', frames });
+  assert.equal(rest.length, 0);
+  assert.equal(risk.id, 'password-sent');
+  assert.equal(risk.level, 'high');
+  assert.equal(risk.title, 'A password was sent in a web address');
+  assert.deepEqual(risk.items, [{ name: 'www.shop.com', note: 'in the web address' }]);
+  // Only the field name is kept, never the value.
+  assert.doesNotMatch(JSON.stringify(frames), /hunter22/);
+});
+
+test('a password in the body of an http: request, form or JSON', () => {
+  for (const requestBody of [formBody({ login: 'a', 'user[password]': 'hunter22' }), rawBody('{"user":{"pwd":"hunter22"}}')]) {
+    const frames = {};
+    noteRequest(frames, { type: 'xmlhttprequest', frameId: 0, url: 'http://api.shop.com/session', requestBody });
+    const [risk] = computeRisks({ pageUrl: PAGE, frames });
+    assert.equal(risk?.title, 'A password was sent unencrypted', JSON.stringify(requestBody));
+    assert.match(risk.detail, /same network/);
+  }
+});
+
+test('the same body over https:, or to localhost over http:, is fine', () => {
+  const frames = {};
+  noteRequest(frames, { type: 'xmlhttprequest', frameId: 0, url: 'https://api.shop.com/session', requestBody: formBody({ password: 'hunter22' }) });
+  noteRequest(frames, { type: 'xmlhttprequest', frameId: 0, url: 'http://localhost:3000/session', requestBody: formBody({ password: 'hunter22' }) });
+  noteRequest(frames, { type: 'xmlhttprequest', frameId: 0, url: 'http://127.0.0.1/session?password=hunter22' });
+  assert.deepEqual(frames, {});
+});
+
+test('names that only look like passwords, and flag values, do not count', () => {
+  const frames = {};
+  for (const q of ['bypass=hunter22', 'compass=north', 'password_reset=abcd1234', 'showPassword=true', 'password=', 'pwd=1']) {
+    noteRequest(frames, { type: 'xmlhttprequest', frameId: 0, url: `https://www.shop.com/x?${q}` });
+  }
+  assert.deepEqual(frames, {});
+  for (const q of ['newPassword=hunter22', 'passwd=hunter22', 'login_pass=hunter22', 'pw=hunter22']) {
+    assert.equal(noteRequest(frames, { type: 'xmlhttprequest', frameId: 0, url: `https://www.shop.com/x?${q}` }), true, q);
+  }
+});
+
+test('a password in an http: address was sent both ways', () => {
+  const frames = {};
+  noteRequest(frames, { type: 'main_frame', frameId: 0, url: 'http://www.shop.com/login?password=hunter22' });
+  const [risk] = computeRisks({ pageUrl: 'http://www.shop.com/login?password=hunter22', frames });
+  assert.equal(risk.title, 'A password was sent unencrypted and in a web address');
+  assert.equal(risk.items.length, 2);
+});
+
+test('a password field on an http: page, or posting to one, would be sent unencrypted', () => {
+  const page = {};
+  noteFrame(page, 0, 'http://www.shop.com/login', { fields: ['password'], httpTargets: ['http://www.shop.com/login'] });
+  const [risk] = computeRisks({ pageUrl: 'http://www.shop.com/login', frames: page });
+  assert.equal(risk.id, 'password-form-insecure');
+  assert.match(risk.detail, /^This page uses http:/);
+  assert.deepEqual(risk.items, [{ name: 'www.shop.com', note: 'http:' }]);
+
+  const form = {};
+  noteFrame(form, 0, PAGE, { fields: ['password'], httpTargets: ['http://auth.shop.com/login'] });
+  const [r2] = computeRisks({ pageUrl: PAGE, frames: form });
+  assert.match(r2.detail, /^This login form sends to http:/);
+
+  // On localhost, or once a password was actually sent unencrypted, no form warning.
+  const local = {};
+  noteFrame(local, 0, 'http://localhost:8080/login', { fields: ['password'], httpTargets: ['http://localhost:8080/login'] });
+  assert.deepEqual(computeRisks({ pageUrl: 'http://localhost:8080/login', frames: local }), []);
+  noteRequest(form, { type: 'main_frame', frameId: 0, url: 'http://auth.shop.com/login', requestBody: formBody({ password: 'hunter22' }) });
+  assert.deepEqual(computeRisks({ pageUrl: 'http://auth.shop.com/login', frames: form }).map((r) => r.id), ['password-sent']);
+});
