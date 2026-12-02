@@ -92,13 +92,21 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
     }).catch((e) => log('[OX-AUTO] notification failed', e.message));
   }
 
+  // The page's request carried Global Privacy Control (see gpcPages).
+  function applyGpc(tabId, t) {
+    return gpcPages.get(tabId) === t.pageUrl && noteGpc(t.frames);
+  }
+
   // A new page in this tab starts a fresh picture (typed values carry over,
   // so "thank you" pages that send your email after a form are still caught).
-  async function startPage(tabId, url, fromStart) {
+  // `frames`: the risk state to start from; a main_frame request passes the
+  // old one so noteRequest() can reset it, keeping what a redirected login sent.
+  async function startPage(tabId, url, fromStart, frames = {}) {
     const prev = tabs.get(tabId) || await getTab(tabId);
     const t = newTab(url, fromStart);
     t.typed = prev.typed;
-    if (gpcPages.get(tabId) === url) noteGpc(t.frames);
+    t.frames = frames;
+    applyGpc(tabId, t);
     tabs.set(tabId, t);
     chrome.notifications.clear(notificationId(tabId)).catch(() => {});
     changed(tabId);
@@ -128,14 +136,18 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
     const { tabId, url } = details;
     if (!/^https?:/i.test(url)) return;
 
-    if (details.type === 'main_frame') await startPage(tabId, url, true);
+    if (details.type === 'main_frame') await startPage(tabId, url, true, (tabs.get(tabId) || await getTab(tabId)).frames);
 
     // Every request is fed to the "Risks on this page" frame state (scripts,
     // frames, passwords in addresses). Entries can't serve for this: they
     // leave out the site's own requests and don't know which frame sent them.
     const page = await getTab(tabId);
     if (noteRequest(page.frames, details)) changed(tabId);
-    if (details.type === 'main_frame') return;
+    if (details.type === 'main_frame') {
+      // The reset above dropped a GPC header that arrived first: put it back.
+      if (applyGpc(tabId, page)) changed(tabId);
+      return;
+    }
 
     let bodyText = '';
     let size = 0;
@@ -194,7 +206,7 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
     if (!enabled || isScanning(tabId)) return;
     gpcPages.set(tabId, url);
     const t = await getTab(tabId);
-    if (t.pageUrl === url && noteGpc(t.frames)) changed(tabId);
+    if (applyGpc(tabId, t)) changed(tabId);
   }
 
   async function onInteraction(tabId) {

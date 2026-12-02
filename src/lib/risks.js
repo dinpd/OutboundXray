@@ -11,7 +11,8 @@
 //     gpc?: true,                            the browser sent Global Privacy Control
 //     banner?: { shownAt, answeredAt },      a cookie banner (top frame only)
 //     httpTargets?: [host],                  http: hosts its password fields would post to
-//     leaks?: [{ how: 'url'|'http', host, field }], requests that carried a password
+//     leaks?: [{ how: 'url'|'http', host, field, nav? }], requests that carried a password
+//                                            (nav: the requestId of a page request)
 //   } }
 // frameId is the number Chrome gives a frame in chrome.webRequest and in
 // chrome.runtime message senders (0 is the page itself). Only the KINDS of
@@ -71,10 +72,14 @@ export function resetFrame(frames, frameId) {
   return true;
 }
 
-// The page itself is loading a new document: every frame starts over.
-export function resetPage(frames) {
+// The page itself is loading a new document: every frame starts over. A
+// redirect keeps its requestId, so password leaks of that same navigation
+// (an http: login POST that redirects to the account page) are kept.
+export function resetPage(frames, requestId) {
+  const kept = requestId == null ? [] : (frames[0]?.leaks || []).filter((l) => l.nav === requestId);
   const ids = Object.keys(frames);
   for (const id of ids) delete frames[id];
+  if (kept.length) frameOf(frames, 0).leaks = kept;
   return ids.length > 0;
 }
 
@@ -93,7 +98,7 @@ const httpHost = (url) => (/^http:/i.test(url || '') && !isLoopback(hostOf(url))
 // What a frame's content script reports about it, replacing what it said
 // before: { fields: sensitive kinds, gpc: navigator.globalPrivacyControl,
 // banner: { shownAt, answeredAt }, httpTargets: http: addresses its password
-// fields would be sent to, scripts: hosts of its <script src> tags, added to
+// fields would be sent to, scripts: hosts of scripts that loaded, added to
 // what chrome.webRequest saw }. Returns true if that changed anything.
 export function noteFrame(frames, frameId, url, report = {}) {
   const sensitive = SENSITIVE_KINDS.filter((k) => (report.fields || []).includes(k));
@@ -166,10 +171,11 @@ function passwordLeaks(details) {
     ...(MAYBE_PASSWORD.test(details.url) ? extractFields(details.url, '') : []),
     ...(http ? bodyFields(details.requestBody) : []),
   ];
+  const nav = details.type === 'main_frame' ? { nav: details.requestId } : {};
   for (const f of fields) {
     if (!isPasswordField(f.name, f.value)) continue;
-    if (f.source === 'url') found.push({ how: 'url', host, field: f.name });
-    if (http) found.push({ how: 'http', host, field: f.name }); // an http: address is unencrypted too
+    if (f.source === 'url') found.push({ how: 'url', host, field: f.name, ...nav });
+    if (http) found.push({ how: 'http', host, field: f.name, ...nav }); // an http: address is unencrypted too
   }
   return found;
 }
@@ -193,7 +199,7 @@ function noteLeaks(frames, frameId, leaks) {
 // Returns true if the state changed.
 export function noteRequest(frames, details) {
   let changed = false;
-  if (details.type === 'main_frame') changed = resetPage(frames);
+  if (details.type === 'main_frame') changed = resetPage(frames, details.requestId);
   else if (details.type === 'sub_frame') changed = resetFrame(frames, details.frameId);
   else if (details.type === 'script') changed = noteScript(frames, details.frameId, hostOf(details.url));
   // After the reset: a login form sent with GET carries the password in the new page's own address.

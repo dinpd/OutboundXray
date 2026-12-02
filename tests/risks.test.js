@@ -368,3 +368,14 @@ test('summarize passes cookies through and leaves the grade alone', () => {
   assert.deepEqual(withRisk.risks.map((r) => r.id), ['session-cookies']);
   assert.equal(withRisk.grade, summarize(base).grade);
 });
+
+test('a password sent by a login request survives its redirect, not the next page', () => {
+  const frames = {};
+  noteRequest(frames, { type: 'main_frame', frameId: 0, requestId: 'r1', url: 'http://www.shop.com/login', requestBody: formBody({ password: 'hunter22' }) });
+  // The redirect to the account page is the same request.
+  noteRequest(frames, { type: 'main_frame', frameId: 0, requestId: 'r1', url: 'https://www.shop.com/account' });
+  assert.deepEqual(computeRisks({ pageUrl: 'https://www.shop.com/account', frames }).map((r) => r.id), ['password-sent']);
+  // Moving on to another page starts over.
+  noteRequest(frames, { type: 'main_frame', frameId: 0, requestId: 'r2', url: 'https://www.shop.com/orders' });
+  assert.deepEqual(frames, {});
+});

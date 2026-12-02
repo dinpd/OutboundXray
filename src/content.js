@@ -182,25 +182,28 @@
     return [...targets].slice(0, 5);
   }
 
-  // Hosts of this frame's scripts. chrome.webRequest sees most of them, but not
-  // those Chrome serves from its in-memory cache, which is what happens on the
-  // next page of the same site (often the login page).
-  function scriptHosts() {
-    const hosts = new Set();
-    for (const el of document.querySelectorAll('script[src]')) {
-      try {
-        const u = new URL(el.src);
-        if (/^https?:$/.test(u.protocol)) hosts.add(u.hostname);
-      } catch { /* not a URL */ }
-    }
-    return [...hosts].slice(0, 200);
-  }
+  // Hosts of the scripts that actually ran in this frame. chrome.webRequest
+  // sees most of them, but not those Chrome serves from its in-memory cache,
+  // which is what happens on the next page of the same site (often the login
+  // page). Only scripts that fired `load` count: one blocked by the page's CSP
+  // or an ad blocker is still in the page but never ran. Collected from the
+  // start (this script runs at document_start), even before watching is on.
+  const loadedScriptHosts = new Set();
+  document.addEventListener('load', (event) => {
+    const el = event.target;
+    if (!(el instanceof HTMLScriptElement) || !el.src || loadedScriptHosts.size >= 200) return;
+    try {
+      const u = new URL(el.src);
+      if (!/^https?:$/.test(u.protocol) || loadedScriptHosts.has(u.hostname)) return;
+      loadedScriptHosts.add(u.hostname);
+      scheduleCheck();
+    } catch { /* not a URL */ }
+  }, true); // load doesn't bubble, but it can be caught on the way down
 
   function report() {
     checkBanner();
     const out = { fields: sensitiveKinds() };
-    const scripts = scriptHosts();
-    if (scripts.length) out.scripts = scripts;
+    if (loadedScriptHosts.size) out.scripts = [...loadedScriptHosts];
     const insecure = httpTargets();
     if (insecure.length) out.httpTargets = insecure;
     if (navigator.globalPrivacyControl === true) out.gpc = true;
