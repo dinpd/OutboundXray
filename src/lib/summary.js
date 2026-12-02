@@ -1,7 +1,7 @@
 // Builds the plain-language summary: who received data from this page, what
 // kind of data, and which things deserve your attention.
 
-import { CATEGORIES } from './trackers.js';
+import { CATEGORIES, weight } from './trackers.js';
 import { leafName } from './analyze.js';
 import { withOwnDomains } from './ownership.js';
 import { computeRisks } from './risks.js';
@@ -38,7 +38,6 @@ const PROFILING_CATEGORIES = new Set(['ads', 'replay', 'social', 'marketing']);
 const SEVERITY_RANK = { high: 3, medium: 2, low: 1, none: 0 };
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-const weight = (cat) => CATEGORIES[cat]?.weight ?? 0;
 
 function listNames(names, max = 3) {
   if (names.length <= max) return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;

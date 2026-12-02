@@ -17,7 +17,7 @@
 // chrome.runtime message senders (0 is the page itself). Only the KINDS of
 // fields, hosts and field names are kept, never what was typed.
 
-import { classify, CATEGORIES } from './trackers.js';
+import { classify, CATEGORIES, weight } from './trackers.js';
 import { hostOf, registrableDomain } from './domains.js';
 import { ownReason } from './ownership.js';
 import { extractFields, leafName } from './analyze.js';
@@ -161,7 +161,7 @@ function passwordLeaks(details) {
   const host = hostOf(details.url);
   const found = [];
   if (!host || isLoopback(host)) return found;
-  const http = !!httpHost(details.url);
+  const http = /^http:/i.test(details.url); // loopback was ruled out above
   const fields = [
     ...(MAYBE_PASSWORD.test(details.url) ? extractFields(details.url, '') : []),
     ...(http ? bodyFields(details.requestBody) : []),
@@ -245,7 +245,6 @@ function outsider(host, frameHost, pageHost, marked) {
   return { name: who.owner, category: who.category };
 }
 
-const weight = (cat) => CATEGORIES[cat]?.weight ?? 0;
 const companiesText = (n) => (n === 1 ? '1 other company' : `${n} other companies`);
 
 // Adds a company to a Map(name -> { name, category }), keeping its most revealing category.
