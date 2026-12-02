@@ -126,7 +126,7 @@ function render() {
   const watching = !!state?.watching;
   const passive = !!state?.passive;
   const entries = shownEntries();
-  const summary = summarize({ pageUrl: tabUrl, entries: state?.entries, passive, fromStart: !!state?.fromStart, ownDomains: state?.ownDomains });
+  const summary = summarize({ pageUrl: tabUrl, entries: state?.entries, passive, fromStart: !!state?.fromStart, frames: state?.frames, ownDomains: state?.ownDomains });
 
   $('#status').className = `status${watching ? ' on' : (passive ? ' bg' : '')}`;
   $('#status').innerHTML = `<span class="dot"></span>${watching ? 'Scanning' : (passive ? 'Background watch' : 'Not scanning')}`;
@@ -206,6 +206,7 @@ function renderSummary(summary, watching, restricted) {
       </div>`).join('');
   }
 
+  html += renderRisks(summary.risks);
   html += renderOverview(summary.overview);
 
   const third = summary.groups.filter((g) => g.party === 'third');
@@ -229,6 +230,18 @@ function renderReceived(item) {
     : '';
   const meta = [item.requests ? requestsText(item.requests) : '', fields].filter(Boolean).join(' · ');
   return `<li>${esc(item.text)}${meta ? `<small class="evidence">${esc(meta)}</small>` : ''}</li>`;
+}
+
+// "Risks on this page": things worth knowing that aren't about what was sent.
+// Each risk is { level, title, detail, items: [{ name, categoryLabel }] }.
+function renderRisks(risks) {
+  if (!risks?.length) return '';
+  return '<h3>Risks on this page</h3>' + risks.map((r) => `
+    <div class="card risk risk-${esc(r.level)}">
+      <strong>${esc(r.title)}</strong>
+      <p>${esc(r.detail)}</p>
+      <ul class="received">${r.items.map((i) => `<li>${esc(i.name)}<small class="evidence">${esc(i.categoryLabel)}</small></li>`).join('')}</ul>
+    </div>`).join('');
 }
 
 function renderOverview(overview) {

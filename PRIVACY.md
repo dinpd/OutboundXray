@@ -12,11 +12,13 @@ Only while you are scanning a tab (you start and stop it yourself):
 
 - **The requests that tab sends**: addresses, headers, cookie names and request bodies, so it can show you what was sent and to whom.
 - **Text you type into that tab's fields**, so it can tell you if that text (or a hashed copy of it) is sent somewhere. Password fields, one-time-code fields and payment-card fields are never read.
+- **Whether the page has password, one-time-code or payment-card fields**, and the addresses of the scripts the page loads, so it can warn you when other companies' scripts run on the same page as such a field. Only the fact that such a field exists is noted, never what is in it.
 
 **Background watch** is on by default, and you can turn it off at the bottom of the side panel. While it is on, for every tab:
 
 - **Requests sent to other companies**: their addresses and request bodies, so the toolbar icon can show the page's grade. Requests to the site itself are not kept. Cookies, headers, responses and live-connection messages are not read.
 - **Text you type into fields**, with the same exceptions as above, so it can warn you (with a notification) if that text, an email address or a phone number is sent to another company.
+- **Whether the page has password, one-time-code or payment-card fields**, and the addresses of the scripts it loads (including the site's own), for the same warning as above. Never what is in those fields.
 
 ## Where it is kept
 

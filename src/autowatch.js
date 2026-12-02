@@ -10,6 +10,7 @@
 import { passiveEntry, formDataText, carriesPersonalInfo, isNewSite, MAX_PASSIVE_ENTRIES } from './lib/passive.js';
 import { concatBytes, decodeBytes, matchTyped, mergeTypedFindings, newTypedValue, MAX_TYPED, MAX_INTERACTIONS } from './lib/analyze.js';
 import { summarize } from './lib/summary.js';
+import { noteRequest, noteSensitive } from './lib/risks.js';
 
 const SETTING = 'autoWatch'; // on unless the user has turned it off
 const SAVE_DELAY_MS = 2000;
@@ -22,7 +23,7 @@ export const tabIdOfNotification = (id) => Number(id.replace(NOTIFICATION_PREFIX
 // `onChange(tabId)`: push fresh state to the panel and the toolbar badge.
 export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
   let enabled = false;
-  const tabs = new Map();      // tabId -> { pageUrl, entries, haystacks, typed, interactions, seq, notified }
+  const tabs = new Map();      // tabId -> { pageUrl, entries, haystacks, typed, interactions, frames, seq, notified }
   const saveTimers = new Map();
 
   const ready = chrome.storage.local.get(SETTING)
@@ -31,7 +32,7 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
 
   // fromStart: this tab's page load was seen, so the grade covers all of it.
   function newTab(pageUrl = '', fromStart = false) {
-    return { pageUrl, fromStart, entries: [], haystacks: new Map(), typed: [], interactions: [], seq: 0, notified: false };
+    return { pageUrl, fromStart, entries: [], haystacks: new Map(), typed: [], interactions: [], frames: {}, seq: 0, notified: false };
   }
 
   async function getTab(tabId) {
@@ -127,6 +128,14 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
       return;
     }
 
+    // Scripts and frames are noted per frame for the "Risks on this page" check.
+    // Entries can't serve for this: they leave out the site's own requests and
+    // don't know which frame a request came from.
+    if (details.type === 'script' || details.type === 'sub_frame') {
+      const t = await getTab(tabId);
+      if (noteRequest(t.frames, details)) changed(tabId);
+    }
+
     let bodyText = '';
     let size = 0;
     const body = details.requestBody;
@@ -169,6 +178,15 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
     changed(tabId);
   }
 
+  // The content script says which kinds of sensitive fields (never their
+  // contents) a frame has.
+  async function onSensitive(tabId, frameId, url, kinds) {
+    await ready;
+    if (!enabled) return;
+    const t = await getTab(tabId);
+    if (noteSensitive(t.frames, frameId, url, kinds)) changed(tabId);
+  }
+
   async function onInteraction(tabId) {
     if (!enabled) return;
     const t = await getTab(tabId);
@@ -204,13 +222,18 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
       pageUrl: t.pageUrl,
       fromStart: t.fromStart,
       typedFields: [...new Set(t.typed.map((x) => x.field))],
+      frames: t.frames,
       entries: t.entries,
     };
   }
 
-  // A full scan is taking over this tab: its own data replaces the background view.
+  // A full scan is taking over this tab: its own data replaces the background
+  // view. The frames it hands back let a scan that doesn't reload the page
+  // keep the scripts and fields background watch already saw.
   function handOver(tabId) {
+    const frames = tabs.get(tabId)?.frames || {};
     forget(tabId);
+    return frames;
   }
 
   return {
@@ -221,6 +244,7 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
     onTabUrl,
     onTyped,
     onInteraction,
+    onSensitive,
     stateFor,
     forget,
     handOver,

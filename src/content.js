@@ -4,7 +4,9 @@
 // Privacy rules enforced here:
 // - Does nothing unless OutboundXray is watching this tab: a scan you started,
 //   or background watch, if you turned it on.
-// - Never reads password, one-time-code or payment-card fields.
+// - Never reads the value of password, one-time-code or payment-card fields.
+//   It only notes which KINDS of those fields this frame has (never what is in
+//   them), so the panel can warn when other companies' scripts share the frame.
 // - Values go only to OutboundXray's own service worker, in memory, and are dropped
 //   when watching stops. Nothing is written to disk or sent anywhere else.
 (() => {
@@ -20,7 +22,18 @@
   ]);
   const SKIP_AUTOCOMPLETE = /\bcc-|current-password|new-password|one-time-code/i;
 
+  const CHECK_DELAY_MS = 500;
+  const PASSWORD_FIELDS = 'input[type="password" i]';
+  const AUTOCOMPLETE_KINDS = [
+    ['password', /(^|\s)(current|new)-password(\s|$)/i],
+    ['card', /(^|\s)cc-/i],
+    ['otp', /(^|\s)one-time-code(\s|$)/i],
+  ];
+
   let watched = false;
+  let lastKinds = '';   // what the service worker was last told, so it hears only changes
+  let checkTimer = null;
+  let observer = null;
   const timers = new WeakMap();
 
   function send(msg) {
@@ -87,13 +100,55 @@
   document.addEventListener('keydown', onKeydown, true);
   document.addEventListener('submit', onSubmit, true);
 
+  // Which kinds of sensitive fields this frame has. Reads attributes only, never `.value`.
+  function sensitiveKinds() {
+    const kinds = new Set();
+    if (document.querySelector(PASSWORD_FIELDS)) kinds.add('password');
+    for (const el of document.querySelectorAll('[autocomplete]')) {
+      const value = el.getAttribute('autocomplete') || '';
+      for (const [kind, pattern] of AUTOCOMPLETE_KINDS) if (pattern.test(value)) kinds.add(kind);
+    }
+    return [...kinds].sort();
+  }
+
+  function checkSensitive() {
+    checkTimer = null;
+    if (!watched) return;
+    const kinds = sensitiveKinds();
+    const key = kinds.join();
+    if (key === lastKinds) return;
+    lastKinds = key;
+    send({ kind: 'sensitive', fields: kinds });
+  }
+
+  // Login and checkout forms are often added after the page loads, so look
+  // again when the page changes, at most every CHECK_DELAY_MS.
+  function scheduleCheck() {
+    if (watched && !checkTimer) checkTimer = setTimeout(checkSensitive, CHECK_DELAY_MS);
+  }
+
+  // Turning watching on re-sends the current answer: the worker may have lost it.
+  function setWatched(on) {
+    watched = on;
+    lastKinds = '';
+    clearTimeout(checkTimer);
+    checkTimer = null;
+    if (on) {
+      observer ||= new MutationObserver(scheduleCheck);
+      observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['type', 'autocomplete'] });
+      checkSensitive();
+    } else {
+      observer?.disconnect();
+    }
+  }
+
   chrome.runtime.onMessage.addListener((msg) => {
-    if (msg?.kind === 'watch') watched = !!msg.watched;
+    if (msg?.kind === 'watch') setWatched(!!msg.watched);
   });
 
   try {
     chrome.runtime.sendMessage({ kind: 'hello' })
-      .then((res) => { watched = !!res?.watched; })
+      .then((res) => setWatched(!!res?.watched))
       .catch(() => {});
   } catch {
     // Orphaned script.
