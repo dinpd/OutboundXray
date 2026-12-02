@@ -19,7 +19,7 @@ import {
 } from './lib/analyze.js';
 import { clipUrl } from './lib/passive.js';
 import { siteOf } from './lib/ownership.js';
-import { noteRequest, noteFrame, noteGpc, sendsGpc } from './lib/risks.js';
+import { noteRequest, noteFrame, noteGpc, sendsGpc, sessionCookies } from './lib/risks.js';
 
 const DEBUG = false; // flip to true and filter the worker console by [OutboundXray]
 const log = (...args) => { if (DEBUG) console.log('[OutboundXray]', ...args); };
@@ -176,7 +176,8 @@ async function onRequest(st, sid, p) {
 function applyExtra(entry, p) {
   entry.cookies = (p.associatedCookies || [])
     .filter((c) => !c.blockedReasons?.length)
-    .map((c) => ({ name: c.cookie.name, domain: c.cookie.domain }));
+    // Names and security settings only, never values. sameSite is absent when the site didn't set it.
+    .map(({ cookie: c }) => ({ name: c.name, domain: c.domain, httpOnly: !!c.httpOnly, secure: !!c.secure, sameSite: c.sameSite || '' }));
   if (p.headers) entry.headers = { ...entry.headers, ...p.headers };
 }
 
@@ -455,6 +456,7 @@ function lightState(tabId) {
     dropped: st.dropped,
     typedFields: [...new Set(st.typed.map((t) => t.field))],
     frames: st.frames,
+    cookies: sessionCookies(st.entries),
     entries: st.entries.map(lightEntry),
   };
 }

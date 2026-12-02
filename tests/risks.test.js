@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeRisks, noteScript, noteFrame, noteGpc, noteRequest, sendsGpc } from '../src/lib/risks.js';
+import { computeRisks, noteScript, noteFrame, noteGpc, noteRequest, sendsGpc, isSessionCookie, sessionCookies } from '../src/lib/risks.js';
 import { summarize } from '../src/lib/summary.js';
 
 const PAGE = 'https://www.shop.com/login';
@@ -312,4 +312,59 @@ test('scripts the content script reports are added to those webRequest saw', () 
   assert.deepEqual(computeRisks({ pageUrl: PAGE, frames }).map((r) => r.id), ['scripts-on-password']);
   // A frame with nothing sensitive isn't created just for its scripts.
   assert.equal(noteFrame(frames, 9, 'https://ads.example.net/', { fields: [], scripts: ['a.example.net'] }), false);
+});
+
+// ---------------------------------------------------------- login cookies (issue #22)
+
+test('isSessionCookie: login cookies yes, CSRF and analytics cookies no', () => {
+  for (const n of ['PHPSESSID', 'JSESSIONID', 'ASP.NET_SessionId', 'connect.sid', 'sessionid', 'laravel_session', '_gh_sess',
+    'wordpress_logged_in_abc123', 'auth_token', 'access_token', '__Secure-next-auth.session-token', 'remember_web_59ba', 'SESSION', 'sid']) {
+    assert.equal(isSessionCookie(n), true, n);
+  }
+  for (const n of ['csrftoken', 'XSRF-TOKEN', '_hjSession_123', '_hjSessionUser_123', '__stripe_sid', '_ga', '_gid', '_uetsid',
+    'sidebar_open', 'OptanonConsent', '_pk_ses.1.abc', 'auth0.abc.is.authenticated', 'theme', '']) {
+    assert.equal(isSessionCookie(n), false, n);
+  }
+});
+
+const cookieEntries = (cookies) => [{ cookies }];
+const ck = (name, domain, flags = {}) => ({ name, domain, httpOnly: false, secure: false, sameSite: '', ...flags });
+
+test('the site’s own login cookie without HttpOnly, Secure and SameSite', () => {
+  const cookies = sessionCookies(cookieEntries([
+    ck('PHPSESSID', 'www.shop.com'),
+    ck('laravel_session', '.shop.com', { httpOnly: true, secure: true, sameSite: 'Lax' }), // all set: fine
+    ck('_ga', '.shop.com'),                                                                  // not a login cookie
+    ck('sessionid', '.facebook.com'),                                                        // another company's
+  ]));
+  assert.deepEqual(cookies.map((c) => c.name), ['PHPSESSID', 'laravel_session', 'sessionid']);
+  const [risk, ...rest] = computeRisks({ pageUrl: PAGE, cookies });
+  assert.equal(rest.length, 0);
+  assert.equal(risk.id, 'session-cookies');
+  assert.equal(risk.title, '1 login cookie is missing security settings');
+  assert.deepEqual(risk.items, [{ name: 'PHPSESSID', note: 'no HttpOnly · no Secure · no SameSite' }]);
+  assert.match(risk.detail, /HttpOnly.*Secure.*SameSite/);
+});
+
+test('Secure is not expected on an http: page; values are never kept', () => {
+  const cookies = sessionCookies(cookieEntries([{ ...ck('sid', 'shop.com', { httpOnly: true, sameSite: 'Strict' }), value: 's3cret' }]));
+  assert.doesNotMatch(JSON.stringify(cookies), /s3cret/);
+  assert.deepEqual(computeRisks({ pageUrl: 'http://shop.com/', cookies }), []);
+  const [risk] = computeRisks({ pageUrl: 'https://shop.com/', cookies });
+  assert.equal(risk.items[0].note, 'no Secure');
+  assert.doesNotMatch(risk.detail, /HttpOnly|SameSite/);
+});
+
+test('a cookie of a domain the user marked as the site’s counts as the site’s', () => {
+  const cookies = sessionCookies(cookieEntries([ck('auth_token', '.zg-api.com', { httpOnly: true, secure: true })]));
+  assert.deepEqual(computeRisks({ pageUrl: 'https://www.zillow.com/', cookies }), []);
+  assert.equal(computeRisks({ pageUrl: 'https://www.zillow.com/', cookies, ownDomains: ['zg-api.com'] })[0].items[0].note, 'no SameSite');
+});
+
+test('summarize passes cookies through and leaves the grade alone', () => {
+  const cookies = sessionCookies(cookieEntries([ck('PHPSESSID', 'www.shop.com')]));
+  const base = { pageUrl: PAGE, fromStart: true, entries: [{ party: 'first', host: 'www.shop.com', site: 'shop.com', owner: 'shop.com', category: 'site', findings: [] }] };
+  const withRisk = summarize({ ...base, cookies });
+  assert.deepEqual(withRisk.risks.map((r) => r.id), ['session-cookies']);
+  assert.equal(withRisk.grade, summarize(base).grade);
 });

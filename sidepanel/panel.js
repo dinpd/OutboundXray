@@ -126,7 +126,7 @@ function render() {
   const watching = !!state?.watching;
   const passive = !!state?.passive;
   const entries = shownEntries();
-  const summary = summarize({ pageUrl: tabUrl, entries: state?.entries, passive, fromStart: !!state?.fromStart, frames: state?.frames, ownDomains: state?.ownDomains });
+  const summary = summarize({ pageUrl: tabUrl, entries: state?.entries, passive, fromStart: !!state?.fromStart, frames: state?.frames, cookies: state?.cookies, ownDomains: state?.ownDomains });
 
   $('#status').className = `status${watching ? ' on' : (passive ? ' bg' : '')}`;
   $('#status').innerHTML = `<span class="dot"></span>${watching ? 'Scanning' : (passive ? 'Background watch' : 'Not scanning')}`;

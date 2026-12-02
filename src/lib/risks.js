@@ -49,6 +49,14 @@ const NEEDS_CONSENT = new Set(['ads', 'replay', 'marketing', 'social', 'analytic
 // "Selling or sharing" in the sense Global Privacy Control opts you out of.
 const SELLS_OR_SHARES = new Set(['ads', 'marketing', 'social']);
 
+// Cookie names that keep you signed in: PHPSESSID, JSESSIONID, ASP.NET_SessionId,
+// connect.sid, laravel_session, wordpress_logged_in_*, auth_token, ... Matched
+// per word (split on punctuation and camelCase). Not CSRF tokens (meant to be
+// readable) or analytics cookies that only say "session".
+const SESSION_WORD = /^(?:\w*sess(?:ion)?(?:id)?|sid|auth\w*|\w*token|jwt|logged|remember\w*)$/i;
+const NOT_SESSION = /^(?:_hj|__stripe|intercom-|ab\.storage|optimizely|_dd_s|amplitude|_ga|_gcl|_pk_)|auth0|csrf|xsrf/i;
+const MAX_COOKIES = 50;
+
 // ------------------------------------------------------------ page state
 
 const frameOf = (frames, frameId) => (frames[frameId] ||= { url: '', sensitive: [], scripts: [] });
@@ -190,6 +198,29 @@ export function noteRequest(frames, details) {
   else if (details.type === 'script') changed = noteScript(frames, details.frameId, hostOf(details.url));
   // After the reset: a login form sent with GET carries the password in the new page's own address.
   return noteLeaks(frames, details.frameId ?? 0, passwordLeaks(details)) || changed;
+}
+
+// ------------------------------------------------------------ cookies
+
+export function isSessionCookie(name) {
+  if (!name || NOT_SESSION.test(name)) return false;
+  return name.split(/[^a-zA-Z0-9]+|(?<=[a-z])(?=[A-Z])/).some((w) => w && SESSION_WORD.test(w));
+}
+
+// The login-looking cookies a full scan saw on requests, once each:
+// [{ name, domain, httpOnly, secure, sameSite }], no values. Entries' cookies
+// come from the DevTools protocol (Network.requestWillBeSentExtraInfo).
+export function sessionCookies(entries) {
+  const seen = new Map();
+  for (const e of entries) {
+    for (const c of e.cookies || []) {
+      const key = `${c.name}|${c.domain}`;
+      if (seen.size < MAX_COOKIES && !seen.has(key) && isSessionCookie(c.name)) {
+        seen.set(key, { name: c.name, domain: c.domain, httpOnly: !!c.httpOnly, secure: !!c.secure, sameSite: c.sameSite || '' });
+      }
+    }
+  }
+  return [...seen.values()];
 }
 
 // ------------------------------------------------------------ helpers
@@ -355,15 +386,57 @@ function passwordFormInsecure({ frames, pageHost }) {
   }];
 }
 
-const RISKS = [passwordSent, passwordFormInsecure, scriptsOnSensitiveFields, trackedBeforeConsent, ignoredGpc];
+// The site's own login cookies without HttpOnly, Secure or SameSite (issue #22).
+// Full scans only: background watch doesn't read cookies.
+function weakSessionCookies({ cookies, pageHost, pageUrl, marked }) {
+  const https = /^https:/i.test(pageUrl);
+  const missing = new Set();
+  const items = [];
+  for (const c of cookies) {
+    const host = String(c.domain || '').replace(/^\./, '');
+    if (!host || !isOwn(host, pageHost, pageHost, marked)) continue;
+    const lacks = [
+      !c.httpOnly && 'HttpOnly',
+      !c.secure && https && 'Secure',
+      !c.sameSite && 'SameSite',
+    ].filter(Boolean);
+    if (!lacks.length) continue;
+    lacks.forEach((l) => missing.add(l));
+    items.push({ name: c.name, note: lacks.map((l) => `no ${l}`).join(' · ') });
+  }
+  if (!items.length) return [];
+  const one = items.length === 1;
+  return [{
+    id: 'session-cookies',
+    level: 'medium',
+    title: one ? '1 login cookie is missing security settings' : `${items.length} login cookies are missing security settings`,
+    detail: [
+      one ? 'This cookie looks like one that keeps you signed in.' : 'These cookies look like the ones that keep you signed in.',
+      missing.has('HttpOnly') && 'Without HttpOnly, any script on the page, including other companies’, can read it and sign in as you.',
+      missing.has('Secure') && 'Without Secure, it can be sent over an unencrypted connection.',
+      missing.has('SameSite') && 'Without SameSite, some browsers also send it when another site makes requests here.',
+    ].filter(Boolean).join(' '),
+    items,
+  }];
+}
+
+const RISKS = [passwordSent, passwordFormInsecure, scriptsOnSensitiveFields, weakSessionCookies, trackedBeforeConsent, ignoredGpc];
 
 // `state`: { pageUrl, frames, entries (the summary's, own domains applied),
-// ownDomains? (domains the user said are the site's) }.
+// cookies? (sessionCookies(), full scans only), ownDomains? (domains the user
+// said are the site's) }.
 // Returns [] when there is nothing to warn about; the most serious come first.
 export function computeRisks(state) {
   const pageHost = hostOf(state?.pageUrl);
   if (!pageHost) return [];
-  const ctx = { pageHost, frames: state.frames || {}, entries: state.entries || [], marked: state.ownDomains || [] };
+  const ctx = {
+    pageHost,
+    pageUrl: state.pageUrl,
+    frames: state.frames || {},
+    entries: state.entries || [],
+    cookies: state.cookies || [],
+    marked: state.ownDomains || [],
+  };
   return RISKS.flatMap((risk) => risk(ctx))
     .sort((a, b) => (LEVEL_RANK[b.level] || 0) - (LEVEL_RANK[a.level] || 0)); // stable: same level keeps RISKS order
 }

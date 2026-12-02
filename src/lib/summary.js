@@ -196,7 +196,7 @@ function gradeOf(third, site) {
   return GRADE_BANDS.find(([max]) => points <= max)[1];
 }
 
-// `state`: { pageUrl, passive?, fromStart?, frames? (see risks.js), ownDomains? (domains the user said are the site's), entries: [{ party, owner, company, site, host, category, size, findings }] }
+// `state`: { pageUrl, passive?, fromStart?, frames?, cookies? (see risks.js), ownDomains? (domains the user said are the site's), entries: [{ party, owner, company, site, host, category, size, findings }] }
 export function summarize(state) {
   const entries = withOwnDomains(state?.entries || [], state?.pageUrl, state?.ownDomains);
   let siteName = 'This site';
@@ -294,7 +294,7 @@ export function summarize(state) {
     verdict,
     alerts,
     // Not part of the grade: things worth knowing that aren't about what was sent.
-    risks: computeRisks({ pageUrl: state?.pageUrl, frames: state?.frames, entries, ownDomains: state?.ownDomains }),
+    risks: computeRisks({ pageUrl: state?.pageUrl, frames: state?.frames, entries, cookies: state?.cookies, ownDomains: state?.ownDomains }),
     overview: overviewOf(list, siteName),
     groups: list,
     totals: {

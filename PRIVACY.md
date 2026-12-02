@@ -10,7 +10,7 @@ Nothing leaves your computer. OutboundXray has no server, no analytics, no crash
 
 Only while you are scanning a tab (you start and stop it yourself):
 
-- **The requests that tab sends**: addresses, headers, cookie names and request bodies, so it can show you what was sent and to whom.
+- **The requests that tab sends**: addresses, headers, cookie names and request bodies, so it can show you what was sent and to whom. For cookies, their security settings (HttpOnly, Secure, SameSite) are noted too, so it can warn you when the site's login cookies lack them. Cookie values are never kept.
 - **Text you type into that tab's fields**, so it can tell you if that text (or a hashed copy of it) is sent somewhere. Password fields, one-time-code fields and payment-card fields are never read.
 - **Whether the page has password, one-time-code or payment-card fields**, and the addresses of the scripts the page loads, so it can warn you when other companies' scripts run on the same page as such a field. Only the fact that such a field exists is noted, never what is in it.
 - **Whether the page shows a cookie banner, and when it went away** (not which choice you made), and **whether your browser sends a Global Privacy Control signal** (the `Sec-GPC` request header; no other header of the page's own request is kept), so it can tell you which companies got data before you answered the banner or despite that signal.
