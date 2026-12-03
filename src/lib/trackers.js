@@ -4,7 +4,9 @@
 // The list is hand-written for this project (no third-party list is bundled,
 // so there are no licence strings attached). Add entries as
 // "domain|Product|category|Owner"; Owner defaults to Product. A domain also
-// matches all of its subdomains.
+// matches all of its subdomains, but not hyphenated siblings: a vendor that
+// collects on browser-intake-us5-datadoghq.com needs that domain listed too.
+// Domains sharing an Owner count as the site when the page is on any of them.
 
 import { registrableDomain } from './domains.js';
 import { proxiedTracker } from './signatures.js';
@@ -149,6 +151,8 @@ fullstory.com|FullStory|replay
 logrocket.com|LogRocket|replay
 lr-ingest.io|LogRocket|replay
 lr-in.com|LogRocket|replay
+lr-in-prod.com|LogRocket|replay
+lrkt-in.com|LogRocket|replay
 mouseflow.com|Mouseflow|replay
 smartlook.com|Smartlook|replay
 inspectlet.com|Inspectlet|replay
@@ -187,6 +191,15 @@ nr-data.net|New Relic|errors
 newrelic.com|New Relic|errors
 datadoghq.com|Datadog|errors
 datadoghq.eu|Datadog|errors
+ddog-gov.com|Datadog|errors
+browser-intake-datadoghq.com|Datadog|errors
+browser-intake-us3-datadoghq.com|Datadog|errors
+browser-intake-us5-datadoghq.com|Datadog|errors
+browser-intake-ap1-datadoghq.com|Datadog|errors
+browser-intake-ap2-datadoghq.com|Datadog|errors
+browser-intake-datadoghq.eu|Datadog|errors
+browser-intake-ddog-gov.com|Datadog|errors
+datadoghq-browser-agent.com|Datadog|errors
 bugsnag.com|Bugsnag|errors
 rollbar.com|Rollbar|errors
 hubspot.com|HubSpot|marketing
@@ -237,7 +250,6 @@ braintreegateway.com|Braintree|payments|PayPal
 adyen.com|Adyen|payments
 hcaptcha.com|hCaptcha|security
 challenges.cloudflare.com|Cloudflare Turnstile|security|Cloudflare
-px-cdn.net|HUMAN (PerimeterX)|security
 perimeterx.net|HUMAN (PerimeterX)|security
 px-cloud.net|HUMAN (PerimeterX)|security|HUMAN (PerimeterX)
 px-cdn.net|HUMAN (PerimeterX)|security|HUMAN (PerimeterX)
@@ -267,6 +279,9 @@ vimeocdn.com|Vimeo|cdn|Vimeo
 disqus.com|Disqus|social
 disquscdn.com|Disqus|social|Disqus
 spotify.com|Spotify|cdn
+anthropic.com|Anthropic|cdn|Anthropic
+claude.com|Claude|cdn|Anthropic
+claude.ai|Claude|cdn|Anthropic
 `;
 
 const COMPANIES = new Map();
@@ -296,8 +311,14 @@ export function classify(host, pageHost, request) {
   const site = registrableDomain(host);
   const pageSite = registrableDomain(pageHost);
   const pageCompany = lookupCompany(pageHost);
-  const sig = request && !lookupCompany(host) ? proxiedTracker(request.url, request.bodyText) : null;
-  const company = sig ? lookupCompany(sig.domain) : lookupCompany(host);
+  const hostCompany = lookupCompany(host);
+  // Signatures are checked on unknown hosts and on hosts the site's own company
+  // owns (a listed site such as claude.com can still forward Google Analytics);
+  // a tracker on its own company's domain (GA on google.com) is not disguised.
+  const viaOwnHost = !hostCompany || hostCompany.owner === pageCompany?.owner;
+  const found = request && viaOwnHost ? proxiedTracker(request.url, request.bodyText) : null;
+  const sig = found && lookupCompany(found.domain).owner !== hostCompany?.owner ? found : null;
+  const company = sig ? lookupCompany(sig.domain) : hostCompany;
   const sameOwner = !!(company && pageCompany && company.owner === pageCompany.owner);
   // A tracker spotted by its signature counts as its company even on the site's own domain.
   const first = sameOwner || (!sig && site === pageSite);

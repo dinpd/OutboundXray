@@ -115,3 +115,21 @@ test('short ID keys only count when the value is a long number', () => {
   const findings = analyzeRequest({ url: 'https://x.com/a?av=10.4.12&__user=0', party: 'third' });
   assert.ok(!findings.some((f) => f.kind === 'identifier'));
 });
+
+test('vendors collecting on hyphenated sibling domains are recognised (#25)', () => {
+  for (const host of ['browser-intake-us5-datadoghq.com', 'browser-intake-datadoghq.com', 'rum.browser-intake-datadoghq.com',
+    'browser-intake-datadoghq.eu', 'browser-intake-ddog-gov.com', 'browser-intake-ap2-datadoghq.com']) {
+    const who = classify(host, 'platform.claude.com');
+    assert.deepEqual([who.company, who.category], ['Datadog', 'errors'], host);
+  }
+  assert.equal(classify('r.lr-in-prod.com', 'www.shop.com').company, 'LogRocket');
+});
+
+test('Anthropic’s domains count as one site (#26)', () => {
+  for (const [host, page] of [['a.anthropic.com', 'platform.claude.com'], ['claude.ai', 'www.anthropic.com'], ['api.claude.com', 'claude.ai']]) {
+    const who = classify(host, page);
+    assert.deepEqual([who.party, who.category], ['first', 'site'], `${host} on ${page}`);
+  }
+  const elsewhere = classify('api.anthropic.com', 'www.shop.com');
+  assert.deepEqual([elsewhere.party, elsewhere.owner], ['third', 'Anthropic']);
+});

@@ -86,3 +86,13 @@ test('marking a domain as the site’s own does not hide a tracker recognised on
   const s = summarize({ pageUrl: PAGE, fromStart: true, ownDomains: ['some-proxy.io'], entries: [{ ...who(url), host: hostOf(url), size: 0, findings: [] }] });
   assert.equal(s.totals.companies, 1);
 });
+
+test('a listed site forwarding a tracker through its own domain is still caught', () => {
+  const ga = who('https://a.claude.com/g/collect?v=2&tid=G-AB12CD34&cid=1', '', 'https://platform.claude.com/');
+  assert.deepEqual([ga.party, ga.owner, ga.proxy.viaSite], ['third', 'Google', true]);
+  // A tracker on its own company's domain is not disguised.
+  const direct = who('https://www.google-analytics.com/g/collect?v=2&tid=G-AB12CD34&cid=1');
+  assert.equal(direct.proxy, undefined);
+  const onYoutube = who('https://www.youtube.com/g/collect?v=2&tid=G-AB12CD34&cid=1', '', 'https://www.youtube.com/');
+  assert.deepEqual([onYoutube.party, onYoutube.proxy], ['first', undefined]);
+});
