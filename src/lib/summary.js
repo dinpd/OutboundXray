@@ -1,9 +1,10 @@
 // Builds the plain-language summary: who received data from this page, what
 // kind of data, and which things deserve your attention.
 
-import { CATEGORIES } from './trackers.js';
+import { CATEGORIES, weight } from './trackers.js';
 import { leafName } from './analyze.js';
 import { withOwnDomains } from './ownership.js';
+import { computeRisks } from './risks.js';
 
 export const KINDS = {
   typed:         { rank: 10, short: 'typed text', label: 'Something you typed' },
@@ -37,7 +38,6 @@ const PROFILING_CATEGORIES = new Set(['ads', 'replay', 'social', 'marketing']);
 const SEVERITY_RANK = { high: 3, medium: 2, low: 1, none: 0 };
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-const weight = (cat) => CATEGORIES[cat]?.weight ?? 0;
 
 function listNames(names, max = 3) {
   if (names.length <= max) return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
@@ -195,7 +195,7 @@ function gradeOf(third, site) {
   return GRADE_BANDS.find(([max]) => points <= max)[1];
 }
 
-// `state`: { pageUrl, passive?, fromStart?, ownDomains? (domains the user said are the site's), entries: [{ party, owner, company, site, host, category, size, findings }] }
+// `state`: { pageUrl, passive?, fromStart?, frames?, cookies? (see risks.js), ownDomains? (domains the user said are the site's), entries: [{ party, owner, company, site, host, category, size, findings }] }
 export function summarize(state) {
   const entries = withOwnDomains(state?.entries || [], state?.pageUrl, state?.ownDomains);
   let siteName = 'This site';
@@ -292,6 +292,8 @@ export function summarize(state) {
     grade: graded ? grade : null,
     verdict,
     alerts,
+    // Not part of the grade: things worth knowing that aren't about what was sent.
+    risks: computeRisks({ pageUrl: state?.pageUrl, frames: state?.frames, entries, cookies: state?.cookies, ownDomains: state?.ownDomains }),
     overview: overviewOf(list, siteName),
     groups: list,
     totals: {

@@ -178,6 +178,11 @@ h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: 
 .alert.lvl-medium .icon { background: var(--medium); }
 .alert button { margin-left: auto; flex: none; }
 
+.risk { border-left: 4px solid var(--border); }
+.risk.risk-high { border-left-color: var(--high); }
+.risk.risk-medium { border-left-color: var(--medium); }
+.risk p { margin: 4px 0 8px; color: var(--muted); font-size: 12px; }
+
 .group { padding: 0; overflow: hidden; }
 .group > summary {
   list-style: none;

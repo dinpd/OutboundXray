@@ -10,6 +10,7 @@
 import { passiveEntry, formDataText, carriesPersonalInfo, isNewSite, MAX_PASSIVE_ENTRIES } from './lib/passive.js';
 import { concatBytes, decodeBytes, matchTyped, mergeTypedFindings, newTypedValue, MAX_TYPED, MAX_INTERACTIONS } from './lib/analyze.js';
 import { summarize } from './lib/summary.js';
+import { noteRequest, noteFrame, noteGpc } from './lib/risks.js';
 
 const SETTING = 'autoWatch'; // on unless the user has turned it off
 const SAVE_DELAY_MS = 2000;
@@ -22,8 +23,11 @@ export const tabIdOfNotification = (id) => Number(id.replace(NOTIFICATION_PREFIX
 // `onChange(tabId)`: push fresh state to the panel and the toolbar badge.
 export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
   let enabled = false;
-  const tabs = new Map();      // tabId -> { pageUrl, entries, haystacks, typed, interactions, seq, notified }
+  const tabs = new Map();      // tabId -> { pageUrl, entries, haystacks, typed, interactions, frames, seq, notified }
   const saveTimers = new Map();
+  // tabId -> address of the last page whose request carried Global Privacy
+  // Control. The header can arrive before or after startPage() for that page.
+  const gpcPages = new Map();
 
   const ready = chrome.storage.local.get(SETTING)
     .then((s) => { enabled = s[SETTING] !== false; })
@@ -31,7 +35,7 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
 
   // fromStart: this tab's page load was seen, so the grade covers all of it.
   function newTab(pageUrl = '', fromStart = false) {
-    return { pageUrl, fromStart, entries: [], haystacks: new Map(), typed: [], interactions: [], seq: 0, notified: false };
+    return { pageUrl, fromStart, entries: [], haystacks: new Map(), typed: [], interactions: [], frames: {}, seq: 0, notified: false };
   }
 
   async function getTab(tabId) {
@@ -59,6 +63,7 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
 
   function forget(tabId) {
     tabs.delete(tabId);
+    gpcPages.delete(tabId);
     clearTimeout(saveTimers.get(tabId));
     saveTimers.delete(tabId);
     chrome.storage.session.remove(storageKey(tabId)).catch(() => {});
@@ -87,12 +92,21 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
     }).catch((e) => log('[OX-AUTO] notification failed', e.message));
   }
 
+  // The page's request carried Global Privacy Control (see gpcPages).
+  function applyGpc(tabId, t) {
+    return gpcPages.get(tabId) === t.pageUrl && noteGpc(t.frames);
+  }
+
   // A new page in this tab starts a fresh picture (typed values carry over,
   // so "thank you" pages that send your email after a form are still caught).
-  async function startPage(tabId, url, fromStart) {
+  // `frames`: the risk state to start from; a main_frame request passes the
+  // old one so noteRequest() can reset it, keeping what a redirected login sent.
+  async function startPage(tabId, url, fromStart, frames = {}) {
     const prev = tabs.get(tabId) || await getTab(tabId);
     const t = newTab(url, fromStart);
     t.typed = prev.typed;
+    t.frames = frames;
+    applyGpc(tabId, t);
     tabs.set(tabId, t);
     chrome.notifications.clear(notificationId(tabId)).catch(() => {});
     changed(tabId);
@@ -122,8 +136,16 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
     const { tabId, url } = details;
     if (!/^https?:/i.test(url)) return;
 
+    if (details.type === 'main_frame') await startPage(tabId, url, true, (tabs.get(tabId) || await getTab(tabId)).frames);
+
+    // Every request is fed to the "Risks on this page" frame state (scripts,
+    // frames, passwords in addresses). Entries can't serve for this: they
+    // leave out the site's own requests and don't know which frame sent them.
+    const page = await getTab(tabId);
+    if (noteRequest(page.frames, details)) changed(tabId);
     if (details.type === 'main_frame') {
-      await startPage(tabId, url, true);
+      // The reset above dropped a GPC header that arrived first: put it back.
+      if (applyGpc(tabId, page)) changed(tabId);
       return;
     }
 
@@ -169,6 +191,24 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
     changed(tabId);
   }
 
+  // What the content script noticed about a frame: kinds of sensitive fields
+  // (never their contents), a cookie banner, Global Privacy Control.
+  async function onFrame(tabId, frameId, url, report) {
+    await ready;
+    if (!enabled) return;
+    const t = await getTab(tabId);
+    if (noteFrame(t.frames, frameId, url, report)) changed(tabId);
+  }
+
+  // The request for `url` (a page) carried Sec-GPC: 1.
+  async function onGpc(tabId, url) {
+    await ready;
+    if (!enabled || isScanning(tabId)) return;
+    gpcPages.set(tabId, url);
+    const t = await getTab(tabId);
+    if (applyGpc(tabId, t)) changed(tabId);
+  }
+
   async function onInteraction(tabId) {
     if (!enabled) return;
     const t = await getTab(tabId);
@@ -204,13 +244,18 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
       pageUrl: t.pageUrl,
       fromStart: t.fromStart,
       typedFields: [...new Set(t.typed.map((x) => x.field))],
+      frames: t.frames,
       entries: t.entries,
     };
   }
 
-  // A full scan is taking over this tab: its own data replaces the background view.
+  // A full scan is taking over this tab: its own data replaces the background
+  // view. The frames it hands back let a scan that doesn't reload the page
+  // keep the scripts and fields background watch already saw.
   function handOver(tabId) {
+    const frames = tabs.get(tabId)?.frames || {};
     forget(tabId);
+    return frames;
   }
 
   return {
@@ -221,6 +266,8 @@ export function createAutoWatch({ isScanning, onChange, ownDomainsOf, log }) {
     onTabUrl,
     onTyped,
     onInteraction,
+    onFrame,
+    onGpc,
     stateFor,
     forget,
     handOver,

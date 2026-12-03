@@ -19,6 +19,7 @@ import {
 } from './lib/analyze.js';
 import { clipUrl } from './lib/passive.js';
 import { siteOf } from './lib/ownership.js';
+import { noteRequest, noteFrame, noteGpc, sendsGpc, sessionCookies } from './lib/risks.js';
 
 const DEBUG = false; // flip to true and filter the worker console by [OutboundXray]
 const log = (...args) => { if (DEBUG) console.log('[OutboundXray]', ...args); };
@@ -54,6 +55,7 @@ function newTabState(tabId, pageUrl = '') {
     sessions: new Map(),     // child CDP sessions (iframes, workers)
     typed: [],
     interactions: [],
+    frames: {},              // per frame: sensitive fields, scripts, cookie banner, GPC (see lib/risks.js)
     seq: 0,
     dropped: 0,
     notice: null,
@@ -174,7 +176,8 @@ async function onRequest(st, sid, p) {
 function applyExtra(entry, p) {
   entry.cookies = (p.associatedCookies || [])
     .filter((c) => !c.blockedReasons?.length)
-    .map((c) => ({ name: c.cookie.name, domain: c.cookie.domain }));
+    // Names and security settings only, never values. sameSite is absent when the site didn't set it.
+    .map(({ cookie: c }) => ({ name: c.name, domain: c.domain, httpOnly: !!c.httpOnly, secure: !!c.secure, sameSite: c.sameSite || '' }));
   if (p.headers) entry.headers = { ...entry.headers, ...p.headers };
 }
 
@@ -298,10 +301,11 @@ function friendlyError(err) {
 }
 
 async function startWatching(tabId, { reload = true } = {}) {
-  auto.handOver(tabId);
+  const seenFrames = auto.handOver(tabId);
   const tab = await chrome.tabs.get(tabId);
   const prev = tabs.get(tabId);
   const st = newTabState(tabId, tab.url);
+  if (!reload) st.frames = seenFrames; // the page stays; reloading would send it all again
   tabs.set(tabId, st);
   if (prev?.watching) st.watching = true; // re-start on an already attached tab
 
@@ -395,6 +399,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true; // answered asynchronously
   } else if (msg?.kind === 'typed') {
     if (st?.watching) onTyped(tabId, msg); else auto.onTyped(tabId, msg);
+  } else if (msg?.kind === 'frame') {
+    // What the content script noticed about its frame: kinds of password / card
+    // fields (never their contents), a cookie banner, Global Privacy Control.
+    if (st?.watching) {
+      if (noteFrame(st.frames, sender.frameId, sender.url, msg.report)) markDirty(st);
+    } else {
+      auto.onFrame(tabId, sender.frameId, sender.url, msg.report);
+    }
   } else if (msg?.kind === 'interaction') {
     if (st?.watching) {
       st.interactions.push(Date.now());
@@ -443,6 +455,8 @@ function lightState(tabId) {
     error: st.error,
     dropped: st.dropped,
     typedFields: [...new Set(st.typed.map((t) => t.field))],
+    frames: st.frames,
+    cookies: sessionCookies(st.entries),
     entries: st.entries.map(lightEntry),
   };
 }
@@ -592,6 +606,11 @@ async function setAutoWatch(on) {
 
 // Registered at the top level so Chrome can wake this worker for it.
 chrome.webRequest.onBeforeRequest.addListener((details) => {
+  // During a full scan, note frames and scripts here (background watch stays out of the way).
+  // webRequest frame ids are the same numbers the content script's messages carry, which
+  // debugger frame ids (strings) are not, so both modes use this for the risk check.
+  const scan = details.tabId >= 0 && /^https?:/i.test(details.url) ? tabs.get(details.tabId) : null;
+  if (scan?.watching && noteRequest(scan.frames, details)) markDirty(scan);
   auto.ready.then(() => {
     // A finished scan's results stay on screen until the tab moves to a new page.
     if (details.type === 'main_frame' && details.tabId >= 0 && auto.isEnabled() && tabs.get(details.tabId) && !tabs.get(details.tabId).watching) {
@@ -600,6 +619,18 @@ chrome.webRequest.onBeforeRequest.addListener((details) => {
     return auto.onBeforeRequest(details);
   }).catch((e) => log('[OX-AUTO] request error', e.message));
 }, { urls: ['<all_urls>'] }, ['requestBody']);
+
+// Global Privacy Control is a request header (Sec-GPC: 1), so it is read from
+// the page's own request. Only that one header is looked at.
+chrome.webRequest.onSendHeaders.addListener((details) => {
+  if (details.tabId < 0 || !sendsGpc(details.requestHeaders)) return;
+  const scan = tabs.get(details.tabId);
+  if (scan?.watching) {
+    if (noteGpc(scan.frames)) markDirty(scan);
+  } else {
+    auto.onGpc(details.tabId, details.url).catch((e) => log('[OX-AUTO] gpc error', e.message));
+  }
+}, { urls: ['<all_urls>'], types: ['main_frame'] }, ['requestHeaders', 'extraHeaders']);
 
 // Backstop for page changes that send no main_frame request (back/forward cache,
 // address-bar preloading).

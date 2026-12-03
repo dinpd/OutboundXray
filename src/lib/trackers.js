@@ -29,6 +29,9 @@ export const CATEGORIES = {
   cdn:       { label: 'Hosting & files', weight: 1, plain: 'Delivers files such as code, fonts, images or video. Mostly technical, but it still learns your IP address and which site you are on.' },
 };
 
+// How revealing a category is (0 when unknown); used to sort and to pick the worst.
+export const weight = (cat) => CATEGORIES[cat]?.weight ?? 0;
+
 const RAW = `
 google-analytics.com|Google Analytics|analytics|Google
 analytics.google.com|Google Analytics|analytics|Google
