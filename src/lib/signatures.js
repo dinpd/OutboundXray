@@ -1,9 +1,10 @@
-// Trackers sent through a domain the company list doesn't know, usually the
-// site's own (shop.com/g/collect), recognised by what the request carries
-// rather than where it goes (issue #18). Each signature names a domain in the
-// company list that stands for the tracker, so its product, category and owner
-// come from that list. Signatures need tracker-specific IDs (G-…, AW-…, a
-// numeric pixel ID), so a site's own API calls don't match by accident.
+// Trackers sent through a domain the company list doesn't know, or one owned by
+// the site's own company, usually the site's own (shop.com/g/collect),
+// recognised by what the request carries rather than where it goes (issue #18).
+// Each signature names a domain in the company list that stands for the
+// tracker, so its product, category and owner come from that list. Signatures
+// need tracker-specific IDs (G-…, AW-…, a numeric pixel ID), so a site's own
+// API calls don't match by accident.
 
 import { extractFields } from './analyze.js';
 
